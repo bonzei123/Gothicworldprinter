@@ -41,21 +41,15 @@ def _safe_group_name(name: str) -> str:
     return cleaned or "mesh"
 
 
-def mesh_to_obj(mesh: Mesh, *, object_name: str = "LEVEL") -> ConvertResult:
-    """Export a ZenGin world/compiled Mesh (.MSH / world.mesh) to OBJ."""
-    lines: list[str] = [
-        "# Gothic Print Worlds — ZenKit Mesh → OBJ",
-        f"o {_safe_group_name(object_name)}",
-    ]
-
-    positions = mesh.positions
-    for p in positions:
-        lines.append(f"v {p.x:.6f} {p.y:.6f} {p.z:.6f}")
-
+def _emit_mesh_faces(mesh: Mesh, *, skip_lod: bool) -> tuple[list[str], int]:
+    """Triangulate mesh polygons into OBJ face lines. Returns (lines, face_count)."""
+    lines: list[str] = []
     face_count = 0
     for poly in mesh.polygons:
         # Skip non-geometry helpers that bloat outdoor worlds
-        if poly.is_portal or poly.is_ghost_occluder or poly.is_lod:
+        if poly.is_portal or poly.is_ghost_occluder:
+            continue
+        if skip_lod and poly.is_lod:
             continue
         idx = poly.position_indices
         if len(idx) < 3:
@@ -67,15 +61,34 @@ def mesh_to_obj(mesh: Mesh, *, object_name: str = "LEVEL") -> ConvertResult:
             c = idx[i + 1] + 1
             lines.append(f"f {a} {b} {c}")
             face_count += 1
+    return lines, face_count
+
+
+def mesh_to_obj(mesh: Mesh, *, object_name: str = "LEVEL") -> ConvertResult:
+    """Export a ZenGin world/compiled Mesh (.MSH / world.mesh) to OBJ."""
+    header: list[str] = [
+        "# Gothic Print Worlds — ZenKit Mesh → OBJ",
+        f"o {_safe_group_name(object_name)}",
+    ]
+
+    positions = mesh.positions
+    for p in positions:
+        header.append(f"v {p.x:.6f} {p.y:.6f} {p.z:.6f}")
+
+    face_lines, face_count = _emit_mesh_faces(mesh, skip_lod=True)
+    # Some outdoor LODs mark almost every poly as LOD — fall back so WORLD.ZEN
+    # still yields printable geometry instead of an empty OBJ.
+    if face_count == 0 and len(positions) > 0:
+        face_lines, face_count = _emit_mesh_faces(mesh, skip_lod=False)
 
     if face_count == 0:
         raise ValueError(
-            "Keine druckbare Geometrie gefunden (nur Portale/LOD oder leeres Mesh)."
+            "Keine druckbare Geometrie gefunden (nur Portale/Ghost oder leeres Mesh)."
         )
 
     bbox_min, bbox_max = _bbox_from_positions(positions)
     return ConvertResult(
-        obj_text="\n".join(lines) + "\n",
+        obj_text="\n".join(header + face_lines) + "\n",
         source_format="msh",
         vertex_count=len(positions),
         face_count=face_count,

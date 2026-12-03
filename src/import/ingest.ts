@@ -26,6 +26,22 @@ function preferVdfEntries<T extends { path: string; name: string; format: string
   return entries.slice(0, 8)
 }
 
+function pushFailedImport(name: string, format: MeshFormat, sizeBytes: number, error: string) {
+  const store = useWorkshopStore.getState()
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  store.addImportMeta({
+    id,
+    name,
+    format,
+    sizeBytes,
+    layer: 'unknown',
+    layerManual: false,
+    objectUrl: '',
+  })
+  store.setImportObject(id, null, null, error)
+  store.setStatus(`Fehler: ${name} — ${error}`)
+}
+
 async function loadObjIntoAtlas(
   displayName: string,
   formatLabel: MeshFormat,
@@ -33,6 +49,17 @@ async function loadObjIntoAtlas(
   sizeBytes: number,
 ) {
   const store = useWorkshopStore.getState()
+
+  if (!meta.objText?.trim() || meta.faces <= 0 || meta.vertices <= 0) {
+    pushFailedImport(
+      displayName,
+      formatLabel,
+      sizeBytes,
+      'Konverter lieferte leeres Mesh (0 Vertices/Faces) — nichts zum Anzeigen.',
+    )
+    return
+  }
+
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const blob = new Blob([meta.objText], { type: 'model/obj' })
   const objectUrl = URL.createObjectURL(blob)
@@ -50,14 +77,24 @@ async function loadObjIntoAtlas(
   const bboxHint = formatBBoxDe(meta.bbox)
   store.setStatus(
     bboxHint
-      ? `Konvertiert ${displayName} (${meta.vertices.toLocaleString('de-DE')} V / ${meta.faces.toLocaleString('de-DE')} Δ) — ${bboxHint}. Lade in den Atlas…`
-      : `Konvertiert ${displayName}. Lade in den Atlas…`,
+      ? `Konvertiert: ${displayName} — ${meta.vertices.toLocaleString('de-DE')} Vertices / ${meta.faces.toLocaleString('de-DE')} Faces (${bboxHint}). Lade Mesh…`
+      : `Konvertiert: ${displayName} — ${meta.vertices.toLocaleString('de-DE')} V / ${meta.faces.toLocaleString('de-DE')} Δ. Lade Mesh…`,
   )
 
   try {
     const object = await loadMeshFromUrl(objectUrl, 'obj')
-    const layer = heuristicLayer(displayName, object)
     const tris = countTriangles(object)
+    if (tris <= 0) {
+      store.setImportObject(
+        id,
+        null,
+        0,
+        'OBJ geladen, aber ohne Dreiecke — Viewport bleibt leer.',
+      )
+      store.setStatus(`Fehler: ${displayName} — OBJ ohne Geometrie.`)
+      return
+    }
+    const layer = heuristicLayer(displayName, object)
     store.setImportObject(id, object, tris)
     useWorkshopStore.setState((s) => ({
       imports: s.imports.map((item) =>
@@ -65,7 +102,7 @@ async function loadObjIntoAtlas(
       ),
     }))
     store.setStatus(
-      `Eingetragen: ${displayName} (${meta.format.toUpperCase()}→OBJ) → Schicht „${layerLabel(layer)}“.`,
+      `Bereit: ${displayName} (${meta.format.toUpperCase()}→OBJ, ${tris.toLocaleString('de-DE')} Δ) → „${layerLabel(layer)}“. Welt wird eingepasst…`,
     )
     store.requestFit()
   } catch (err) {
@@ -122,7 +159,7 @@ async function ingestNativeGothic(file: File, format: MeshFormat) {
     await loadObjIntoAtlas(`${file.name} → OBJ`, 'obj', meta, file.size)
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Konverterfehler'
-    store.setStatus(`Native Konvertierung fehlgeschlagen (${file.name}): ${msg}`)
+    pushFailedImport(file.name, format, file.size, `Native Konvertierung fehlgeschlagen: ${msg}`)
   } finally {
     store.bumpLoading(-1)
   }
@@ -154,7 +191,12 @@ async function ingestVdf(file: File) {
         await loadObjIntoAtlas(`${entry.name} (aus ${file.name})`, 'obj', meta, entry.size)
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Konverterfehler'
-        store.setStatus(`VDF-Eintrag ${entry.path} fehlgeschlagen: ${msg}`)
+        pushFailedImport(
+          `${entry.name} (aus ${file.name})`,
+          (entry.format as MeshFormat) || 'vdf',
+          entry.size,
+          `VDF-Eintrag fehlgeschlagen: ${msg}`,
+        )
       }
     }
   } catch (err) {
