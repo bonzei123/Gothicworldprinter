@@ -1,6 +1,6 @@
 import type { Object3D } from 'three'
 import { Box3, Vector3 } from 'three'
-import type { LayerTag } from '../types'
+import type { LayerTag, MeshFormat } from '../types'
 
 const TERRAIN_KEYS = [
   'terrain',
@@ -34,13 +34,25 @@ const PROP_KEYS = [
   'furniture',
 ]
 
-export function guessFormat(name: string): 'gltf' | 'glb' | 'obj' | 'stl' | null {
+export function guessFormat(name: string): MeshFormat | null {
   const lower = name.toLowerCase()
   if (lower.endsWith('.gltf')) return 'gltf'
   if (lower.endsWith('.glb')) return 'glb'
   if (lower.endsWith('.obj')) return 'obj'
   if (lower.endsWith('.stl')) return 'stl'
+  if (lower.endsWith('.zen')) return 'zen'
+  if (lower.endsWith('.msh')) return 'msh'
+  if (lower.endsWith('.mrm')) return 'mrm'
+  if (lower.endsWith('.vdf')) return 'vdf'
   return null
+}
+
+export function isNativeGothicFormat(format: MeshFormat): boolean {
+  return format === 'zen' || format === 'msh' || format === 'mrm'
+}
+
+export function isVdfFormat(name: string): boolean {
+  return name.toLowerCase().endsWith('.vdf')
 }
 
 export function heuristicLayer(fileName: string, object: Object3D | null): LayerTag {

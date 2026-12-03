@@ -1,4 +1,4 @@
-export type MeshFormat = 'gltf' | 'glb' | 'obj' | 'stl'
+export type MeshFormat = 'gltf' | 'glb' | 'obj' | 'stl' | 'zen' | 'msh' | 'mrm' | 'vdf'
 
 export type LayerTag = 'terrain' | 'props' | 'unknown'
 

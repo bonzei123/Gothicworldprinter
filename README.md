@@ -2,7 +2,7 @@
 
 **Die Mine der Kolonie — als Tischwelt, nicht als Remake.**
 
-Desktop-first Web-Werkstatt: Gothic-1/2-Weltmeshes (nach Offline-Export als GLTF/OBJ/STL) im Browser kartieren, in Chunks zerlegen und für den 3D-Druck vorbereiten.
+Desktop-first Web-Werkstatt: Gothic-1/2-Weltmeshes (**nativ** `.ZEN` / `.MSH` / `.MRM` / `.VDF`, oder GLTF/OBJ/STL) im Browser kartieren, in Chunks zerlegen und für den 3D-Druck vorbereiten.
 
 Metaphern: **Atlas** · **Peel Mode** · **Chunk Grid** · **Druckschmiede**
 
@@ -22,11 +22,12 @@ docker compose up --build
 
 Im Browser öffnen: **http://localhost:7654**
 
-Health-Check: `http://localhost:7654/healthz` → `ok`
+Health-Check: `http://localhost:7654/healthz` → `ok`  
+Converter-API: `http://localhost:7654/api/health` → `{"ok":true,…}`
 
 Stoppen: `Ctrl+C` bzw. `docker compose down`
 
-`docker-compose.yml` nutzt `network_mode: bridge` (Docker-Default-Bridge), damit Compose **kein** neues Projekt-Netzwerk aus den knappen Default-IPAM-Pools anlegt — wichtig auf Synology NAS.
+Ein Container: **nginx** (UI) + **ZenKit-Konverter** (FastAPI). `docker-compose.yml` nutzt `network_mode: bridge` (Docker-Default-Bridge), damit Compose **kein** neues Projekt-Netzwerk aus den knappen Default-IPAM-Pools anlegt — wichtig auf Synology NAS.
 
 ### Troubleshooting: kein freier IPv4-Pool
 
@@ -49,14 +50,41 @@ docker run -d --name gothic-print-worlds --restart unless-stopped -p 7654:80 got
 
 ---
 
+## Nativer Gothic-Import (kein Blender)
+
+1. Aus dem Spiel `Data/Worlds.vdf` (o. ä.) die Welt extrahieren **oder** die VDF direkt in die Schmiede ziehen.
+2. `WORLD.ZEN` / `NEWWORLD.ZEN` (Gothic 1 / 2) — oder `.MSH` / `.MRM` — per Drag & Drop in den Atlas.
+3. Der Container wandelt per **ZenKit** → OBJ und lädt das Mesh. Statuszeile zeigt Vertex-/Face-Zahl und Bounding-Box.
+
+Smoke-Test ohne Spiel-Assets:
+
+- http://localhost:7654/fixtures/mesh0.mrm herunterladen und reinziehen
+- oder http://localhost:7654/fixtures/fixture.vdf (enthält `MESH0.MRM`)
+
+CLI-Check:
+
+```bash
+curl -sS -F "file=@fixtures/mesh0.mrm" -D - -o /tmp/mesh0.obj \
+  http://localhost:7654/api/convert | head
+# → X-GPW-Format: mrm, X-GPW-Vertices, X-GPW-Faces, X-GPW-BBox
+```
+
+GLTF/GLB, OBJ und STL bleiben unverändert nutzbar (ohne Konverter).
+
+---
+
 ## Lokal mit npm (Entwicklung)
 
-Voraussetzung: Node.js 20+ (empfohlen 22).
+Voraussetzung: Node.js 20+ (empfohlen 22) und Python 3.12+ für den Konverter.
 
 ```bash
 git clone https://github.com/bonzei123/Gothicworldprinter.git
 cd Gothicworldprinter
 npm install
+# Terminal 1 — Konverter
+pip install -r converter/requirements.txt
+uvicorn app:app --app-dir converter --host 127.0.0.1 --port 8080
+# Terminal 2 — UI (proxied /api → :8080)
 npm run dev
 ```
 
@@ -69,6 +97,8 @@ npm run build
 npm run preview
 ```
 
+(`preview` ohne Konverter — Native-Import braucht Docker oder den lokalen uvicorn.)
+
 ---
 
 ## Was kann v1?
@@ -76,7 +106,8 @@ npm run preview
 | Feature | Status |
 | --- | --- |
 | Workshop-Shell (Atlas + Werkzeugkasten), DE-UI | umgesetzt |
-| Drag & Drop / Dateiwahl: GLTF, GLB, OBJ, STL | umgesetzt |
+| Drag & Drop: ZEN, MSH, MRM, VDF (+ GLTF/OBJ/STL) | umgesetzt |
+| ZenKit-Konverter im Docker (→ OBJ → Atlas) | umgesetzt |
 | Import-Liste mit Schicht-Tags | umgesetzt |
 | OrbitControls, Welt einpassen, Bodenraster | umgesetzt |
 | Terrain vs. Props (Heuristik + manuell) | umgesetzt |
@@ -85,20 +116,9 @@ npm run preview
 | Peel Mode (visuelles Abheben) | Stub |
 | Export OBJ/STL | Stub (Platzhalter-Download) |
 | Print-Ready-Checkliste | UI-Warnungen |
-| Gothic-nativ (.ZEN/.MSH) | Offline-Anleitung (KrxImpExp / Phoenix zmodel / BZen) |
-
----
-
-## Gothic → GLTF (offline)
-
-1. Optional: aus VDF extrahieren (`zvdfs` / Phoenix).
-2. **KrxImpExp** (Blender), **Phoenix `zmodel`**, oder **BZen** → GLTF/OBJ.
-3. Datei in die Schmiede ziehen.
-
-In der App: Button **Gothic → GLTF**.
 
 ---
 
 ## Lizenz / Hinweis
 
-Fan-Werkzeug für Maker. Kein offizielles Gothic-Produkt. Nutze nur Assets, zu deren Verwendung du berechtigt bist.
+Fan-Werkzeug für Maker. Kein offizielles Gothic-Produkt. Nutze nur Assets, zu deren Verwendung du berechtigt bist. ZenKit / Sample-Fixtures: MIT (GothicKit).

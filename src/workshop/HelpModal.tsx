@@ -21,32 +21,32 @@ export function HelpModal() {
         aria-labelledby="help-title"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 id="help-title">Welt rausziehen → hier reinziehen</h2>
+        <h2 id="help-title">Welt reinziehen — nativ oder als GLTF</h2>
         <p>
-          Gothic Print Worlds liest in v1 noch keine nativen <code>.ZEN</code>/<code>.MSH</code>-
-          Dateien. Zuerst die Welt offline nach GLTF oder OBJ bringen — dann in die Schmiede.
+          Die Schmiede liest <code>.ZEN</code>, <code>.MSH</code>, <code>.MRM</code> und{' '}
+          <code>.VDF</code> direkt (ZenKit im Docker-Container → OBJ → Atlas). Blender ist für den
+          Basis-Import nicht nötig.
         </p>
         <ol>
           <li>
-            Bei Bedarf aus der VDF extrahieren (z.&nbsp;B. Phoenix <code>zvdfs</code>).
+            Aus <code>Worlds.vdf</code> die Welt holen — Datei hier ablegen <em>oder</em> die ganze
+            VDF droppen (sucht automatisch <code>WORLD.ZEN</code> / <code>NEWWORLD.ZEN</code>).
           </li>
           <li>
-            <strong>KrxImpExp</strong> (Blender): <code>.ZEN</code>/<code>.MSH</code>/
-            <code>.MRM</code> importieren, als GLTF oder OBJ exportieren.
+            Alternativ einzelne <code>.ZEN</code> / <code>.MSH</code> / <code>.MRM</code> in die
+            Kartografentruhe legen. Große Welten: erst Bounding-Box in der Statuszeile, dann Mesh.
           </li>
           <li>
-            <strong>Phoenix Studio <code>zmodel</code></strong>: Weltmeshes headless nach
-            Wavefront OBJ wandeln.
+            GLTF/GLB, OBJ und STL gehen weiterhin ohne Konverter.
           </li>
           <li>
-            <strong>BZen</strong>: <code>.ZEN</code> → Blender-Projekt (mit lokalem Gothic), dann
-            GLTF.
+            Optional offline: KrxImpExp, Phoenix <code>zmodel</code> oder BZen — wenn du Texturen /
+            VOBs brauchst.
           </li>
-          <li>Ergebnis hier ablegen — Atlas öffnet sich.</li>
         </ol>
         <p className="help-blurb">
-          Hinweise: Gothic Modding Community / Sefaris-Docs zu KrxImpExp, GothicKit Phoenix Studio,
-          BZen auf GitHub. Spacer bleibt Herkunft — nicht die Export-Pipeline.
+          Smoke-Test ohne Spiel-Assets: <code>/fixtures/mesh0.mrm</code> oder{' '}
+          <code>/fixtures/fixture.vdf</code> herunterladen und hier reinziehen.
         </p>
         <div className="btn-row" style={{ marginTop: '0.85rem' }}>
           <button type="button" className="btn primary" onClick={() => setHelpOpen(false)}>

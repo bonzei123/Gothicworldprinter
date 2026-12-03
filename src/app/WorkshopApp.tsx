@@ -1,7 +1,8 @@
 import { useCallback, useEffect } from 'react'
 import { AtlasCanvas } from '../atlas/AtlasScene'
 import { useWorkshopStore } from '../store/workshopStore'
-import { ImportPanel, ingestDroppedFiles } from '../workshop/ImportPanel'
+import { ingestFiles as ingestDroppedFiles } from '../import/ingest'
+import { ImportPanel } from '../workshop/ImportPanel'
 import { LayersPanel } from '../workshop/LayersPanel'
 import { ChunkPanel } from '../workshop/ChunkPanel'
 import { ScalePanel } from '../workshop/ScalePanel'
@@ -66,7 +67,7 @@ export function WorkshopApp() {
         <div className="header-actions">
           <span className="status-bar">{status}</span>
           <button type="button" className="btn" onClick={() => setHelpOpen(true)}>
-            Gothic → GLTF
+            Native Import
           </button>
         </div>
       </header>
@@ -98,7 +99,7 @@ export function WorkshopApp() {
           <div className="atlas-hud">
             <span className="hud-chip">Orbit · Maus</span>
             <span className="hud-chip">Chunk: Klick / Umschalt</span>
-            <span className="hud-chip">Hilfe: Gothic → GLTF</span>
+            <span className="hud-chip">Hilfe: Native Import</span>
           </div>
         </main>
 
@@ -111,11 +112,11 @@ export function WorkshopApp() {
             <PeelPanel />
             <ExportPanel />
             <section className="panel">
-              <h3 className="panel-title">Offline-Pfad</h3>
+              <h3 className="panel-title">Nativer Gothic-Import</h3>
               <p className="help-blurb">
-                Native Gothic-Formate (.ZEN / .MSH / .MRM) zuerst mit{' '}
-                <strong>KrxImpExp</strong>, <strong>Phoenix zmodel</strong> oder <strong>BZen</strong>{' '}
-                nach GLTF/OBJ bringen. Button oben rechts öffnet die Kurzanleitung.
+                <code>.ZEN</code> / <code>.MSH</code> / <code>.MRM</code> / <code>.VDF</code> werden
+                im Container per ZenKit nach OBJ gewandelt und landen im Atlas. Kein Blender für den
+                Basis-Import. Button <strong>Native Import</strong> zeigt den Kurzleitfaden.
               </p>
             </section>
           </div>
