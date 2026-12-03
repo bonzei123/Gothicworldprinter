@@ -19,10 +19,12 @@ export function ImportedMesh({ entry }: Props) {
         ? showProps
         : showTerrain || showProps
 
+  // Peel lifts baked *_ARCH / *_VEGETATION / VOB_* (props layer) off terrain.
+  // Multiplier is in Gothic world units (group sits under atlas scale).
   const liftY = useMemo(() => {
     if (!peelActive) return 0
     if (entry.layer === 'props' || entry.layer === 'unknown') {
-      return peelLift * 8
+      return peelLift * 600
     }
     return 0
   }, [peelActive, peelLift, entry.layer])

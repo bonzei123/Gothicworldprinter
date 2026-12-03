@@ -1,4 +1,5 @@
-import { downloadExportStub } from '../export/stubExport'
+import { useState } from 'react'
+import { downloadChunkExport } from '../export/exportChunks'
 import { SCALE_PRESETS, getActiveScale, useWorkshopStore } from '../store/workshopStore'
 
 export function ExportPanel() {
@@ -7,7 +8,18 @@ export function ExportPanel() {
   const imports = useWorkshopStore((s) => s.imports)
   const scalePresetId = useWorkshopStore((s) => s.scalePresetId)
   const customWorldUnitsPerZoll = useWorkshopStore((s) => s.customWorldUnitsPerZoll)
+  const chunkCellSize = useWorkshopStore((s) => s.chunkCellSize)
+  const worldBounds = useWorkshopStore((s) => s.worldBounds)
+  const showTerrain = useWorkshopStore((s) => s.showTerrain)
+  const showProps = useWorkshopStore((s) => s.showProps)
   const setStatus = useWorkshopStore((s) => s.setStatus)
+
+  const [busy, setBusy] = useState(false)
+  const [lastQuality, setLastQuality] = useState<{
+    watertight: boolean
+    manifold: boolean
+    layers: string
+  } | null>(null)
 
   const hasMesh = imports.some((i) => i.object)
   const scale = getActiveScale({
@@ -31,48 +43,96 @@ export function ExportPanel() {
       text:
         selectedChunks.length > 0
           ? `${selectedChunks.length} Chunk(s) für Export markiert`
-          : 'Keine Chunk-Auswahl — Stub exportiert Platzhalter für ganze Szene',
+          : 'Keine Chunk-Auswahl — bitte Rasterzellen markieren',
     },
     {
-      ok: false,
-      stub: true,
-      text: 'Manifold / Wasserdicht — Prüfung folgt (Warnung)',
+      ok: lastQuality?.watertight ?? false,
+      stub: lastQuality == null,
+      text:
+        lastQuality == null
+          ? 'Manifold / Wasserdicht — nach Export vom Backend gemeldet'
+          : lastQuality.watertight
+            ? 'Wasserdicht (watertight) — Backend OK'
+            : 'Nicht wasserdicht — Slicer-Reparatur ggf. nötig',
     },
     {
-      ok: false,
-      stub: true,
-      text: 'Mindestdicke der Mauern — noch nicht gemessen',
+      ok: lastQuality?.manifold ?? false,
+      stub: lastQuality == null,
+      text:
+        lastQuality == null
+          ? 'Manifold-Status — nach Export'
+          : lastQuality.manifold
+            ? 'Manifold / druckbar — Backend OK'
+            : 'Manifold-Warnung vom Backend',
     },
     {
-      ok: false,
-      stub: true,
-      text: 'Sockel / Base unter Terrain-Chunk — optional, stub',
+      ok: true,
+      stub: false,
+      text: 'Sockel: Terrain wird auf flache Basis extrudiert (Backend)',
     },
     {
-      ok: !peelActive || true,
+      ok: !peelActive,
       stub: peelActive,
       text: peelActive
-        ? 'Peel aktiv — Export nutzt noch ungespaltene Geometrie'
+        ? 'Peel aktiv — nur Vorschau; Export nutzt ungepeelte Geometrie'
         : 'Peel aus — Export ohne Abhebe-Vorschau',
     },
   ]
 
-  function exportAs(format: 'obj' | 'stl') {
-    downloadExportStub({
-      format,
-      selectedChunks,
-      peelActive,
-      scaleLabel: `${scaleLabel} (×${scale.scale.toFixed(4)})`,
-    })
-    setStatus(
-      `Druckschmiede: ${format.toUpperCase()}-Stub heruntergeladen — echte Clips kommen später.`,
-    )
+  async function exportAs(format: 'stl' | '3mf') {
+    if (!worldBounds) {
+      setStatus('Druckschmiede: Weltgrenzen fehlen — Mesh einpassen / Chunk-Raster abwarten.')
+      return
+    }
+    if (!selectedChunks.length) {
+      setStatus('Druckschmiede: Bitte mindestens eine Chunk-Zelle markieren.')
+      return
+    }
+    setBusy(true)
+    setStatus(`Druckschmiede: ${format.toUpperCase()}-Export läuft…`)
+    try {
+      const meta = await downloadChunkExport({
+        imports,
+        selectedChunks,
+        chunkCellSize,
+        originX: worldBounds.minX,
+        originZ: worldBounds.minZ,
+        scale: scale.scale,
+        showTerrain,
+        showProps,
+        format,
+        baseThickness: Math.max(chunkCellSize * 0.05, 1),
+      })
+      setLastQuality({
+        watertight: meta.watertight,
+        manifold: meta.manifold,
+        layers: meta.layers,
+      })
+      const q = [
+        meta.watertight ? 'watertight' : 'offen',
+        meta.manifold ? 'manifold' : 'nicht-manifold',
+        `${meta.faces.toLocaleString('de-DE')} Δ`,
+      ].join(', ')
+      setStatus(
+        `Druckschmiede: ${meta.filename} — ${q}` +
+          (meta.layers ? ` · Bodies: ${meta.layers}` : '') +
+          (meta.warning ? ` · ${meta.warning}` : '') +
+          ` · Maßstab ${scaleLabel}`,
+      )
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Export fehlgeschlagen'
+      setStatus(`Druckschmiede Fehler: ${msg}`)
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
     <section className="panel">
       <h3 className="panel-title">Druckschmiede</h3>
-      <p className="panel-hint">Print-Ready Checkliste & Export-Stub (OBJ/STL).</p>
+      <p className="panel-hint">
+        Echter Chunk-Export: Terrain-Sockel, AABB-Schnitt, STL &amp; 3MF (Core/Surface/Buildings).
+      </p>
       <ul className="checklist">
         {checks.map((c) => (
           <li key={c.text} className={c.stub ? 'stub' : c.ok ? 'ok' : ''}>
@@ -85,18 +145,18 @@ export function ExportPanel() {
         <button
           type="button"
           className="btn primary"
-          disabled={!hasMesh}
-          onClick={() => exportAs('obj')}
+          disabled={!hasMesh || busy || selectedChunks.length === 0}
+          onClick={() => void exportAs('stl')}
         >
-          OBJ Stub
+          {busy ? 'Export…' : 'STL Export'}
         </button>
         <button
           type="button"
           className="btn primary"
-          disabled={!hasMesh}
-          onClick={() => exportAs('stl')}
+          disabled={!hasMesh || busy || selectedChunks.length === 0}
+          onClick={() => void exportAs('3mf')}
         >
-          STL Stub
+          {busy ? 'Export…' : '3MF Export'}
         </button>
       </div>
     </section>

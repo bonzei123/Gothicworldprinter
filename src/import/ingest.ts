@@ -79,13 +79,15 @@ function splitTerrainProps(root: Object3D): { terrain: Group | null; props: Grou
   for (const child of children) {
     const layer = layerFromObjectName(child.name)
     if (layer === 'props') {
+      // *_ARCH, *_VEGETATION, VOB_* → props (Peel lifts these off terrain)
       props.add(child.clone(true))
       hasProps = true
     } else if (layer === 'terrain') {
+      // Only filtered ground (*_TERRAIN)
       terrain.add(child.clone(true))
       hasTerrain = true
     } else {
-      // Unknown child names under a world OBJ → keep with terrain (level mesh)
+      // Unknown child names under a world OBJ → keep with terrain (legacy level mesh)
       terrain.add(child.clone(true))
       hasTerrain = true
     }
@@ -187,7 +189,8 @@ async function loadObjIntoAtlas(
 
     const preferTerrain = meta.format === 'zen' || meta.format === 'msh'
     const split =
-      meta.format === 'zen' && (meta.terrainFaces > 0 || meta.propsFaces > 0)
+      (meta.format === 'zen' || meta.format === 'msh') &&
+      (meta.terrainFaces > 0 || meta.propsFaces > 0 || meta.archFaces > 0)
         ? splitTerrainProps(object)
         : null
 

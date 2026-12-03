@@ -127,7 +127,8 @@ function SceneContent() {
         ? `Welt eingepasst — ${tris.toLocaleString('de-DE')} Dreiecke. Große Mesh: Geduld beim Orbit.`
         : `Welt eingepasst — ${loaded.length} Mesh(es), ${tris.toLocaleString('de-DE')} Dreiecke.`,
     )
-  }, [fitToken, localBounds, controls, camera, loaded, setStatus, scale])
+    // Use loadedKey (not `loaded`) so status/export messages are not wiped every render.
+  }, [fitToken, localBounds, controls, camera, loadedKey, setStatus, scale])
 
   const gridY = localBounds ? localBounds.minY - 0.05 : 0
   const chunkY = localBounds ? localBounds.minY + 0.15 : 0.1

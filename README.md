@@ -123,9 +123,10 @@ npm run preview
 | Terrain vs. Props (Heuristik + manuell) | umgesetzt |
 | Chunk Grid, Zellengröße, Mehrfachwahl | umgesetzt |
 | Scale / Zoll-Presets | umgesetzt |
-| Peel Mode (visuelles Abheben) | Stub |
-| Export OBJ/STL | Stub (Platzhalter-Download) |
-| Print-Ready-Checkliste | UI-Warnungen |
+| Peel Mode (hebt ARCH / Vegetation / VOBs) | umgesetzt |
+| World.mesh → Terrain / ARCH / Vegetation (Material + Topologie) | umgesetzt |
+| Chunk-Export STL / 3MF (Sockel, AABB-Clip, multi-body Infill) | umgesetzt |
+| Print-Ready-Checkliste | Backend Watertight/Manifold |
 
 ---
 
