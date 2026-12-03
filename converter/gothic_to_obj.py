@@ -11,6 +11,7 @@ VOBs resolve from a mounted VFS (Meshes.vdf) as ``VOB_*`` objects.
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
@@ -663,7 +664,9 @@ def convert_path(path: str | Path) -> ConvertResult:
 
 
 def _mount_vdf(data: bytes) -> Vfs:
-    tmp = Path("/tmp/gpw-upload.vdf")
+    # Docker/Linux historically used /tmp; on Windows that path does not exist.
+    # Keep a stable filename so remounts overwrite the previous upload buffer.
+    tmp = Path(tempfile.gettempdir()) / "gpw-upload.vdf"
     tmp.write_bytes(data)
     vfs = Vfs()
     vfs.mount_disk(str(tmp), clobber=VfsOverwriteBehavior.OLDER)
