@@ -39,13 +39,17 @@ export function ImportPanel() {
         />
       </div>
       {loadingCount > 0 && (
-        <p className="panel-hint" style={{ marginTop: '0.5rem' }}>
-          Noch {loadingCount} Aufgabe(n) auf dem Amboss (Konvertierung / Laden)…
+        <p className="panel-hint" style={{ marginTop: '0.5rem' }} role="status">
+          Lade… noch {loadingCount} Aufgabe(n) (ZenKit-Konvertierung / Mesh-Laden). Bitte warten —
+          danach erscheint die Geometrie und die Kamera passt die Welt ein.
         </p>
       )}
       <div className="import-list" style={{ marginTop: '0.65rem' }}>
-        {imports.length === 0 && (
-          <p className="panel-hint">Noch nichts geladen. Die Kolonie wartet draußen.</p>
+        {imports.length === 0 && loadingCount === 0 && (
+          <p className="panel-hint">
+            Noch nichts geladen. Nach der Dateiauswahl: Status oben → Vertices/Faces → Mesh im Atlas
+            (automatisch „Welt einpassen“).
+          </p>
         )}
         {imports.map((item) => (
           <div className="import-item" key={item.id}>
@@ -61,10 +65,20 @@ export function ImportPanel() {
             <div className="import-meta">
               <span>{item.format.toUpperCase()}</span>
               <span>{formatBytes(item.sizeBytes)}</span>
-              {item.triangleHint != null && (
+              {item.object && item.triangleHint == null && (
+                <span style={{ color: 'var(--muted, #8a8578)' }}>Lade Mesh…</span>
+              )}
+              {!item.object && !item.loadError && (
+                <span style={{ color: 'var(--muted, #8a8578)' }}>Warte auf Geometrie…</span>
+              )}
+              {item.triangleHint != null && item.triangleHint > 0 && (
                 <span>{item.triangleHint.toLocaleString('de-DE')} Δ</span>
               )}
-              {item.loadError && <span style={{ color: 'var(--danger)' }}>{item.loadError}</span>}
+              {item.loadError && (
+                <span className="import-error" style={{ color: 'var(--danger)', display: 'block' }}>
+                  Fehler: {item.loadError}
+                </span>
+              )}
               <label>
                 Schicht{' '}
                 <select

@@ -8,3 +8,5 @@ Tiny ZenGin samples for converter smoke tests (from [GothicKit/ZenKit](https://g
 | `fixture.vdf` | VDF containing `MESH0.MRM` |
 
 Full worlds (`WORLD.ZEN` / `NEWWORLD.ZEN`) come from your game’s `Worlds.vdf` — not shipped here.
+
+| `large-world-proxy.obj` | Synthetic terrain at Gothic world-unit scale (~12k–18k) — camera-fit / scale regression |

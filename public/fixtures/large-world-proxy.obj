@@ -1,0 +1,24 @@
+# Synthetic Gothic-scale terrain proxy (WORLD.ZEN-like coordinates).
+# Used to reproduce empty-viewport when camera fits unscaled bounds
+# while the scene group applies Tisch-Kolonie scale (~0.012).
+o WORLD_PROXY
+v 12000.000000 50.000000 8000.000000
+v 18000.000000 50.000000 8000.000000
+v 18000.000000 50.000000 14000.000000
+v 12000.000000 50.000000 14000.000000
+v 12000.000000 400.000000 8000.000000
+v 18000.000000 400.000000 8000.000000
+v 18000.000000 400.000000 14000.000000
+v 12000.000000 400.000000 14000.000000
+f 1 2 3
+f 1 3 4
+f 5 8 7
+f 5 7 6
+f 1 5 6
+f 1 6 2
+f 2 6 7
+f 2 7 3
+f 3 7 8
+f 3 8 4
+f 4 8 5
+f 4 5 1

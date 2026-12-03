@@ -133,7 +133,7 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
 
   removeImport: (id) => {
     const item = get().imports.find((i) => i.id === id)
-    if (item?.objectUrl) URL.revokeObjectURL(item.objectUrl)
+    if (item?.objectUrl?.startsWith('blob:')) URL.revokeObjectURL(item.objectUrl)
     set((s) => ({
       imports: s.imports.filter((i) => i.id !== id),
       status:

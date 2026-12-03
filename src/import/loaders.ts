@@ -1,4 +1,4 @@
-import { Group, Mesh, MeshStandardMaterial } from 'three'
+import { DoubleSide, Group, Mesh, MeshStandardMaterial } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
@@ -9,18 +9,25 @@ const stlLoader = new STLLoader()
 /** Formats the browser Three.js loaders handle directly (after optional ZenKit convert). */
 export type BrowserMeshFormat = 'gltf' | 'glb' | 'obj' | 'stl'
 
+const atlasMaterial = () =>
+  new MeshStandardMaterial({
+    color: '#9aa392',
+    roughness: 0.82,
+    metalness: 0.04,
+    side: DoubleSide,
+  })
+
 function ensureMaterials(root: Group) {
   root.traverse((child) => {
     if (child instanceof Mesh) {
       child.castShadow = true
       child.receiveShadow = true
-      if (!child.material) {
-        child.material = new MeshStandardMaterial({
-          color: '#6e7468',
-          roughness: 0.85,
-          metalness: 0.05,
-        })
+      child.frustumCulled = false
+      if (child.geometry && !child.geometry.attributes.normal) {
+        child.geometry.computeVertexNormals()
       }
+      // Replace bare OBJ/loader defaults so Gothic winding + dark atlas stay visible.
+      child.material = atlasMaterial()
     }
   })
 }
