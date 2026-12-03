@@ -14,7 +14,10 @@ import {
   convertNativeFile,
   convertVdfEntry,
   formatBBoxDe,
+  isMeshSidecarName,
+  isTextureSidecarName,
   listVdf,
+  type CompanionVdfs,
   type NativeConvertMeta,
 } from './nativeConvert'
 import {
@@ -170,10 +173,15 @@ async function loadObjIntoAtlas(
     'Nur Props/VOB-Meshes — Terrain/Weltmesh fehlt. Schicht-Toggle hilft nicht; bitte WORLD.ZEN mit kompiliertem Mesh laden.'
 
   const bboxHint = formatBBoxDe(meta.bbox)
+  const vobHint =
+    meta.format === 'zen'
+      ? ` · ungelöste VOBs ${meta.unresolvedVobs.toLocaleString('de-DE')}` +
+        (meta.mountedVdfs ? ` · VFS ${meta.mountedVdfs}` : '')
+      : ''
   store.setStatus(
     bboxHint
-      ? `Konvertiert: ${displayName} — ${meta.vertices.toLocaleString('de-DE')} Vertices / ${meta.faces.toLocaleString('de-DE')} Faces (Terrain ${meta.terrainFaces.toLocaleString('de-DE')} / Props ${meta.propsFaces.toLocaleString('de-DE')}, ${bboxHint}). Lade Mesh…`
-      : `Konvertiert: ${displayName} — ${meta.vertices.toLocaleString('de-DE')} V / ${meta.faces.toLocaleString('de-DE')} Δ. Lade Mesh…`,
+      ? `Konvertiert: ${displayName} — ${meta.vertices.toLocaleString('de-DE')} Vertices / ${meta.faces.toLocaleString('de-DE')} Faces (Terrain ${meta.terrainFaces.toLocaleString('de-DE')} / Props ${meta.propsFaces.toLocaleString('de-DE')}${vobHint}, ${bboxHint}). Lade Mesh…`
+      : `Konvertiert: ${displayName} — ${meta.vertices.toLocaleString('de-DE')} V / ${meta.faces.toLocaleString('de-DE')} Δ${vobHint}. Lade Mesh…`,
   )
 
   const blob = new Blob([meta.objText], { type: 'model/obj' })
@@ -334,14 +342,49 @@ async function ingestDirectMesh(file: File, format: BrowserMeshFormat) {
   }
 }
 
+function companionsFromStore(): CompanionVdfs {
+  const s = useWorkshopStore.getState()
+  return {
+    meshes: s.companionMeshes,
+    meshesAddon: s.companionMeshesAddon,
+    textures: s.companionTextures,
+    includeTextures: Boolean(s.companionTextures),
+  }
+}
+
+function rememberCompanion(file: File) {
+  const store = useWorkshopStore.getState()
+  const stem = file.name.replace(/\.[^.]+$/, '')
+  if (/^meshes_addon$/i.test(stem)) {
+    store.setCompanionMeshesAddon(file)
+    store.setStatus(
+      `Meshes-Addon gebunden: ${file.name} — gilt für folgende WORLD.ZEN / Worlds.vdf.`,
+    )
+    return
+  }
+  if (isMeshSidecarName(file.name)) {
+    store.setCompanionMeshes(file)
+    store.setStatus(
+      `Meshes.vdf gebunden: ${file.name} — VOBs werden mit der nächsten Welt aufgelöst.`,
+    )
+    return
+  }
+  if (isTextureSidecarName(file.name)) {
+    store.setCompanionTextures(file)
+    store.setStatus(`Textures.vdf gebunden: ${file.name} (optional für VOB-Materialien).`)
+  }
+}
+
 async function ingestNativeGothic(file: File, format: MeshFormat) {
   const store = useWorkshopStore.getState()
   store.bumpLoading(1)
+  const comps = companionsFromStore()
+  const meshHint = comps.meshes ? ` + ${comps.meshes.name}` : store.serverDataDir ? ' + Data-Dir' : ''
   store.setStatus(
-    `Konvertiere ${file.name} mit ZenKit (nativ ${format.toUpperCase()}) — große Welten brauchen Geduld…`,
+    `Konvertiere ${file.name}${meshHint} mit ZenKit (nativ ${format.toUpperCase()}) — große Welten brauchen Geduld…`,
   )
   try {
-    const meta = await convertNativeFile(file)
+    const meta = await convertNativeFile(file, comps)
     await loadObjIntoAtlas(`${file.name} → OBJ`, format === 'mrm' ? 'obj' : 'obj', meta, file.size)
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Konverterfehler'
@@ -356,24 +399,38 @@ async function ingestVdf(file: File) {
   store.bumpLoading(1)
   store.setStatus(`Lese VDF ${file.name}…`)
   try {
+    if (isMeshSidecarName(file.name) || isTextureSidecarName(file.name)) {
+      rememberCompanion(file)
+      return
+    }
+
     const listed = await listVdf(file)
+    if (listed.gothicDataDir) store.setServerDataDir(listed.gothicDataDir)
+    if (listed.role === 'meshes' || listed.role === 'textures') {
+      rememberCompanion(file)
+      store.setStatus(`${file.name}: ${listed.hint}`)
+      return
+    }
+
     const convertible = listed.entries.filter((e) => e.convertible)
     if (!convertible.length) {
       store.setStatus(
-        `${file.name}: ${listed.hint} (${listed.total} Dateien). Tipp: Worlds.vdf → WORLD.ZEN / NEWWORLD.ZEN.`,
+        `${file.name}: ${listed.hint} (${listed.total} Dateien). Tipp: Worlds.vdf → WORLD.ZEN / NEWWORLD.ZEN; Meshes.vdf daneben droppen.`,
       )
       return
     }
 
     const picks = preferVdfEntries(convertible)
+    const comps = companionsFromStore()
+    const meshHint = comps.meshes ? ` (+ ${comps.meshes.name})` : ''
     store.setStatus(
-      `${file.name}: ${listed.convertibleCount} konvertierbar — importiere ${picks.length}: ${picks.map((p) => p.name).join(', ')}`,
+      `${file.name}${meshHint}: ${listed.convertibleCount} konvertierbar — importiere ${picks.length}: ${picks.map((p) => p.name).join(', ')}`,
     )
 
     for (const entry of picks) {
       store.setStatus(`VDF ${file.name} → ${entry.path} wird konvertiert…`)
       try {
-        const meta = await convertVdfEntry(file, entry.path)
+        const meta = await convertVdfEntry(file, entry.path, comps)
         await loadObjIntoAtlas(`${entry.name} (aus ${file.name})`, 'obj', meta, entry.size)
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Konverterfehler'
@@ -470,11 +527,31 @@ export async function openProject(slug: string): Promise<ProjectDetail> {
   }
 }
 
+function partitionBatch(files: File[]) {
+  const sidecars: File[] = []
+  const primary: File[] = []
+  for (const file of files) {
+    if (isVdfFormat(file.name) && (isMeshSidecarName(file.name) || isTextureSidecarName(file.name))) {
+      sidecars.push(file)
+    } else {
+      primary.push(file)
+    }
+  }
+  return { sidecars, primary }
+}
+
 /** Shared ingest for file picker + drag-drop */
 export async function ingestFiles(fileList: FileList | File[]) {
   const store = useWorkshopStore.getState()
   ensureLayersVisible()
-  for (const file of Array.from(fileList)) {
+  const { sidecars, primary } = partitionBatch(Array.from(fileList))
+
+  // Bind Meshes/Textures first so subsequent ZEN/Worlds convert can co-mount them.
+  for (const file of sidecars) {
+    rememberCompanion(file)
+  }
+
+  for (const file of primary) {
     if (isVdfFormat(file.name)) {
       await ingestVdf(file)
       continue

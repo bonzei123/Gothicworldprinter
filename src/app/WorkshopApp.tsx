@@ -117,8 +117,9 @@ export function WorkshopApp() {
               <h3 className="panel-title">Nativer Gothic-Import</h3>
               <p className="help-blurb">
                 <code>.ZEN</code> / <code>.MSH</code> / <code>.MRM</code> / <code>.VDF</code> werden
-                im Container per ZenKit nach OBJ gewandelt und landen im Atlas. Kein Blender für den
-                Basis-Import. Button <strong>Native Import</strong> zeigt den Kurzleitfaden.
+                im Container per ZenKit nach OBJ gewandelt. Für VOB-Props zusätzlich{' '}
+                <code>meshes.VDF</code> anbinden (oder <code>GOTHIC_DATA_DIR</code> im Docker). Button{' '}
+                <strong>Native Import</strong> zeigt den Kurzleitfaden.
               </p>
             </section>
           </div>

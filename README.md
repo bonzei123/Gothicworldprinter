@@ -104,8 +104,9 @@ Im Image prüft der Build `strings …/libstdc++.so.6 | grep GLIBCXX_3.4.32`.
 ## Nativer Gothic-Import (kein Blender)
 
 1. Aus dem Spiel `Data/Worlds.vdf` (o. ä.) die Welt extrahieren **oder** die VDF direkt in die Schmiede ziehen.
-2. `WORLD.ZEN` / `NEWWORLD.ZEN` (Gothic 1 / 2) — oder `.MSH` / `.MRM` — per Drag & Drop in den Atlas.
-3. Der Container wandelt per **ZenKit** → OBJ und lädt das Mesh. Statuszeile zeigt Vertex-/Face-Zahl und Bounding-Box.
+2. **Meshes.vdf** aus demselben `Data`-Ordner mitgeben (UI-Button, zweiter Drop, oder Data-Volume — siehe unten). Ohne Mesh-Archiv bleiben ~tausende VOB-Visuals ungelöst.
+3. `WORLD.ZEN` / `NEWWORLD.ZEN` (Gothic 1 / 2) — oder `.MSH` / `.MRM` — per Drag & Drop in den Atlas.
+4. Der Container wandelt per **ZenKit** → OBJ und lädt das Mesh. Statuszeile zeigt Vertices/Faces, **ungelöste VOBs** und gemountete VDFs.
 
 Smoke-Test ohne Spiel-Assets:
 
@@ -120,7 +121,39 @@ curl -sS -F "file=@fixtures/mesh0.mrm" -D - -o /tmp/mesh0.obj \
 # → X-GPW-Format: mrm, X-GPW-Vertices, X-GPW-Faces, X-GPW-BBox
 ```
 
+Welt + Meshes (VOB-Auflösung):
+
+```bash
+curl -sS -D - -o /tmp/WORLD.obj \
+  -F "file=@/path/to/WORLD.ZEN" \
+  -F "meshes=@/path/to/meshes.VDF" \
+  http://localhost:7654/api/convert
+# → X-GPW-Unresolved-Vobs sollte stark fallen (G1 WORLD: ~7378 → ~164)
+# → X-GPW-Mounted-Vdfs: meshes.VDF
+```
+
 GLTF/GLB, OBJ und STL bleiben unverändert nutzbar (ohne Konverter).
+
+### Docker: Spiel-`Data` mounten (NAS)
+
+Port **7654**, `network_mode: bridge` bleiben unverändert. Für automatisches Co-Mount von `meshes*.vdf`:
+
+```bash
+# Synology / NAS — Host-Pfad anpassen
+export GOTHIC_DATA_DIR=/gothic-data
+docker compose -f docker-compose.yml -f docker-compose.gothic-data.example.yml up --build -d
+```
+
+Oder `docker-compose.gothic-data.example.yml` nach `docker-compose.override.yml` kopieren und den Volume-Pfad setzen:
+
+```yaml
+volumes:
+  - /volume1/games/Gothic/Data:/gothic-data:ro
+environment:
+  GOTHIC_DATA_DIR: /gothic-data
+```
+
+`GET /api/health` meldet dann `gothicDataDir` und gefundene `sidecarVdfs`. Ohne Volume einfach `meshes.VDF` im Browser mit der Welt droppen.
 
 ---
 
@@ -158,6 +191,7 @@ npm run preview
 | --- | --- |
 | Workshop-Shell (Atlas + Werkzeugkasten), DE-UI | umgesetzt |
 | Drag & Drop: ZEN, MSH, MRM, VDF (+ GLTF/OBJ/STL) | umgesetzt |
+| Multi-VDF / Meshes.vdf Co-Mount (VOB-Auflösung) | umgesetzt |
 | ZenKit-Konverter im Docker (→ OBJ → Atlas) | umgesetzt |
 | Import-Liste mit Schicht-Tags | umgesetzt |
 | OrbitControls, Welt einpassen, Bodenraster | umgesetzt |

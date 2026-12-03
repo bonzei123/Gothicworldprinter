@@ -1,5 +1,16 @@
 # Synology / busy Docker hosts: use the engine default bridge so Compose
 # does not allocate a new project network from scarce default IPAM pools.
+#
+# VOB props: mount the game Data folder (meshes.VDF / Meshes.vdf) read-only, then
+# set GOTHIC_DATA_DIR. Example (Synology / NAS):
+#
+#   volumes:
+#     - /volume1/games/Gothic/Data:/gothic-data:ro
+#   environment:
+#     GOTHIC_DATA_DIR: /gothic-data
+#
+# Or copy docker-compose.gothic-data.example.yml → docker-compose.override.yml
+# Port stays 7654; network_mode stays bridge.
 services:
   gothic-print-worlds:
     build: .
@@ -13,6 +24,8 @@ services:
       - gpw-data:/data
     environment:
       GPW_DATA_DIR: /data
+      # Empty = browser must upload meshes.VDF alongside WORLD.ZEN / Worlds.vdf
+      GOTHIC_DATA_DIR: ${GOTHIC_DATA_DIR:-}
     restart: unless-stopped
 
 volumes:

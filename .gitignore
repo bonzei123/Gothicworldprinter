@@ -17,6 +17,7 @@ dist-ssr
 *.py[cod]
 .venv/
 venv/
+_test_out/
 
 # Local / Docker project cache (compose volume mounts /data)
 /data/

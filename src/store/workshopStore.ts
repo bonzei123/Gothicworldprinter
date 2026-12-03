@@ -68,6 +68,11 @@ type WorkshopState = {
   loadingCount: number
   activeProjectSlug: string | null
   activeProjectName: string | null
+  /** Sticky Meshes.vdf (and optional addon/textures) for VOB resolution. */
+  companionMeshes: File | null
+  companionMeshesAddon: File | null
+  companionTextures: File | null
+  serverDataDir: string | null
 
   addImportMeta: (entry: Omit<ImportEntry, 'object' | 'triangleHint' | 'loadError'> & { object?: Object3D | null }) => void
   setImportObject: (id: string, object: Object3D | null, triangleHint: number | null, error?: string | null) => void
@@ -92,6 +97,11 @@ type WorkshopState = {
   setDropActive: (v: boolean) => void
   bumpLoading: (delta: number) => void
   setActiveProject: (slug: string | null, name?: string | null) => void
+  setCompanionMeshes: (file: File | null) => void
+  setCompanionMeshesAddon: (file: File | null) => void
+  setCompanionTextures: (file: File | null) => void
+  setServerDataDir: (path: string | null) => void
+  clearCompanions: () => void
 }
 
 export const useWorkshopStore = create<WorkshopState>((set, get) => ({
@@ -114,6 +124,10 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
   loadingCount: 0,
   activeProjectSlug: null,
   activeProjectName: null,
+  companionMeshes: null,
+  companionMeshesAddon: null,
+  companionTextures: null,
+  serverDataDir: null,
 
   addImportMeta: (entry) =>
     set((s) => ({
@@ -214,6 +228,17 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
     set({
       activeProjectSlug: slug,
       activeProjectName: slug ? name ?? slug : null,
+    }),
+  setCompanionMeshes: (companionMeshes) => set({ companionMeshes }),
+  setCompanionMeshesAddon: (companionMeshesAddon) => set({ companionMeshesAddon }),
+  setCompanionTextures: (companionTextures) => set({ companionTextures }),
+  setServerDataDir: (serverDataDir) => set({ serverDataDir }),
+  clearCompanions: () =>
+    set({
+      companionMeshes: null,
+      companionMeshesAddon: null,
+      companionTextures: null,
+      status: 'Meshes.vdf gelöst — VOBs brauchen wieder ein Mesh-Archiv.',
     }),
 }))
 

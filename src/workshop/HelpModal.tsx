@@ -33,15 +33,17 @@ export function HelpModal() {
             VDF droppen (sucht automatisch <code>WORLD.ZEN</code> / <code>NEWWORLD.ZEN</code>).
           </li>
           <li>
-            Alternativ einzelne <code>.ZEN</code> / <code>.MSH</code> / <code>.MRM</code> in die
-            Kartografentruhe legen. Große Welten: erst Bounding-Box in der Statuszeile, dann Mesh.
+            <strong>Meshes.vdf</strong> aus dem Spiel-<code>Data</code>-Ordner mitgeben (Button oder
+            Drop zusammen mit der Welt). Sonst bleiben ~tausende VOB-Visuals ungelöst.
+          </li>
+          <li>
+            NAS/Docker: Spiel-<code>Data</code> nach <code>/gothic-data</code> mounten und{' '}
+            <code>GOTHIC_DATA_DIR=/gothic-data</code> setzen — dann lädt der Konverter{' '}
+            <code>meshes*.vdf</code> automatisch. Port bleibt <strong>7654</strong>,{' '}
+            <code>network_mode: bridge</code>.
           </li>
           <li>
             GLTF/GLB, OBJ und STL gehen weiterhin ohne Konverter.
-          </li>
-          <li>
-            Optional offline: KrxImpExp, Phoenix <code>zmodel</code> oder BZen — wenn du Texturen /
-            VOBs brauchst.
           </li>
           <li>
             Nach dem Import: <strong>Als Projekt speichern</strong> (z. B. „G1 Kolonie“) — beim

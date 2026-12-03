@@ -7,10 +7,26 @@ export type NativeConvertMeta = {
   archFaces: number
   vegetationFaces: number
   unresolvedVobs: number
+  mountedVdfs: string
   warning: string
   bbox: string
   source: string
   objText: string
+}
+
+export type CompanionVdfs = {
+  meshes?: File | null
+  meshesAddon?: File | null
+  textures?: File | null
+  includeTextures?: boolean
+}
+
+export type ConverterHealth = {
+  ok: boolean
+  engine?: string
+  vfs?: string
+  gothicDataDir?: string | null
+  sidecarVdfs?: string[]
 }
 
 export type ChunkExportMeta = {
@@ -37,10 +53,12 @@ export type VdfEntry = {
 
 export type VdfListResult = {
   archive: string
+  role?: 'meshes' | 'textures' | 'archive'
   total: number
   convertibleCount: number
   entries: VdfEntry[]
   hint: string
+  gothicDataDir?: string | null
 }
 
 function apiBase(): string {
@@ -76,10 +94,31 @@ function metaFromResponse(res: Response, objText: string, fallbackSource: string
     archFaces: Number(res.headers.get('X-GPW-Arch-Faces') || 0),
     vegetationFaces: Number(res.headers.get('X-GPW-Vegetation-Faces') || 0),
     unresolvedVobs: Number(res.headers.get('X-GPW-Unresolved-Vobs') || 0),
+    mountedVdfs: res.headers.get('X-GPW-Mounted-Vdfs') || '',
     warning: res.headers.get('X-GPW-Warning') || '',
     bbox: res.headers.get('X-GPW-BBox') || '',
     source: res.headers.get('X-GPW-Source') || fallbackSource,
     objText,
+  }
+}
+
+function appendCompanions(body: FormData, companions?: CompanionVdfs | null) {
+  if (!companions) return
+  if (companions.meshes) body.append('meshes', companions.meshes, companions.meshes.name)
+  if (companions.meshesAddon) {
+    body.append('meshes_addon', companions.meshesAddon, companions.meshesAddon.name)
+  }
+  if (companions.textures) body.append('textures', companions.textures, companions.textures.name)
+  if (companions.includeTextures) body.append('include_textures', 'true')
+}
+
+export async function fetchConverterHealth(): Promise<ConverterHealth | null> {
+  try {
+    const res = await fetch(`${apiBase()}/api/health`)
+    if (!res.ok) return null
+    return (await res.json()) as ConverterHealth
+  } catch {
+    return null
   }
 }
 
@@ -145,9 +184,13 @@ export async function exportChunks(opts: {
   }
 }
 
-export async function convertNativeFile(file: File): Promise<NativeConvertMeta> {
+export async function convertNativeFile(
+  file: File,
+  companions?: CompanionVdfs | null,
+): Promise<NativeConvertMeta> {
   const body = new FormData()
   body.append('file', file, file.name)
+  appendCompanions(body, companions)
   const res = await fetch(`${apiBase()}/api/convert`, {
     method: 'POST',
     body,
@@ -172,10 +215,15 @@ export async function listVdf(file: File): Promise<VdfListResult> {
   return (await res.json()) as VdfListResult
 }
 
-export async function convertVdfEntry(file: File, entry: string): Promise<NativeConvertMeta> {
+export async function convertVdfEntry(
+  file: File,
+  entry: string,
+  companions?: CompanionVdfs | null,
+): Promise<NativeConvertMeta> {
   const body = new FormData()
   body.append('file', file, file.name)
   body.append('entry', entry)
+  appendCompanions(body, companions)
   const res = await fetch(`${apiBase()}/api/vdf/convert`, {
     method: 'POST',
     body,
@@ -185,6 +233,15 @@ export async function convertVdfEntry(file: File, entry: string): Promise<Native
   }
   const objText = await res.text()
   return metaFromResponse(res, objText, entry)
+}
+
+export function isMeshSidecarName(name: string): boolean {
+  return /^meshes(_addon)?$/i.test(name.replace(/\.[^.]+$/, ''))
+}
+
+export function isTextureSidecarName(name: string): boolean {
+  const stem = name.replace(/\.[^.]+$/, '')
+  return /^textures(_addon)?$/i.test(stem) || /^textures_.+/i.test(stem)
 }
 
 export function formatBBoxDe(bbox: string): string {

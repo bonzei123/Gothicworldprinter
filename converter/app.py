@@ -12,8 +12,13 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from chunk_export import ChunkSpec, ExportRequest, export_chunks
 from gothic_to_obj import (
+    ArchiveInput,
     convert_bytes,
     convert_vdf_entry,
+    discover_sidecar_vdfs,
+    gothic_data_dir,
+    is_mesh_sidecar_name,
+    is_texture_sidecar_name,
     list_vdf_entries,
 )
 from projects import (
@@ -27,7 +32,7 @@ from projects import (
     slugify,
 )
 
-app = FastAPI(title="Gothic Print Worlds Converter", version="1.1.0")
+app = FastAPI(title="Gothic Print Worlds Converter", version="1.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -43,6 +48,7 @@ app.add_middleware(
         "X-GPW-Arch-Faces",
         "X-GPW-Vegetation-Faces",
         "X-GPW-Unresolved-Vobs",
+        "X-GPW-Mounted-Vdfs",
         "X-GPW-Warning",
         "X-GPW-BBox",
         "X-GPW-Source",
@@ -77,6 +83,9 @@ def _obj_response(result, source_name: str) -> Response:
         "X-GPW-Source": source_name,
         "Content-Disposition": f'attachment; filename="{source_name.rsplit(".", 1)[0]}.obj"',
     }
+    mounted = getattr(result, "mounted_archives", None) or []
+    if mounted:
+        headers["X-GPW-Mounted-Vdfs"] = ",".join(mounted)[:500]
     warning = getattr(result, "warning", "") or ""
     if warning:
         # Keep header Latin-1 safe for Starlette; full text also in JSON-ish trailer note.
@@ -93,15 +102,73 @@ def _obj_response(result, source_name: str) -> Response:
     )
 
 
+async def _read_upload(file: UploadFile, *, label: str) -> tuple[str, bytes]:
+    name = file.filename or label
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, detail=f"Leere Datei: {name}")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, detail=f"{name} zu groß (max. 512 MiB).")
+    return name, data
+
+
+async def _optional_vdf(upload: UploadFile | None, *, label: str) -> ArchiveInput | None:
+    if upload is None:
+        return None
+    # Empty optional file parts show up with empty filename in some browsers.
+    if not (upload.filename or "").strip():
+        return None
+    name, data = await _read_upload(upload, label=label)
+    if not name.lower().endswith(".vdf"):
+        raise HTTPException(400, detail=f"Begleitarchiv muss .vdf sein: {name}")
+    return name, data
+
+
+async def _collect_companions(
+    meshes: UploadFile | None,
+    textures: UploadFile | None,
+    extra_vdf: UploadFile | None,
+    meshes_addon: UploadFile | None = None,
+) -> list[ArchiveInput]:
+    archives: list[ArchiveInput] = []
+    for upload, label in (
+        (meshes, "meshes.vdf"),
+        (meshes_addon, "meshes_addon.vdf"),
+        (textures, "textures.vdf"),
+        (extra_vdf, "extra.vdf"),
+    ):
+        item = await _optional_vdf(upload, label=label)
+        if item is not None:
+            archives.append(item)
+    return archives
+
+
+def _parse_include_textures(raw: str | bool | None) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return False
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
 @app.get("/api/health")
 def health() -> dict:
     root = projects_root()
+    data_dir = gothic_data_dir()
+    mesh_sidecars = (
+        [p.name for p in discover_sidecar_vdfs(data_dir, include_textures=False)]
+        if data_dir
+        else []
+    )
     return {
         "ok": True,
         "engine": "zenkit",
         "export": "chunks-v1",
         "projects": "v1",
         "projectsRoot": str(root),
+        "vfs": "multi-vdf",
+        "gothicDataDir": str(data_dir) if data_dir else None,
+        "sidecarVdfs": mesh_sidecars,
     }
 
 
@@ -252,13 +319,13 @@ async def projects_save(
 @app.post("/api/convert")
 async def convert(
     file: Annotated[UploadFile, File(...)],
+    meshes: Annotated[UploadFile | None, File()] = None,
+    meshes_addon: Annotated[UploadFile | None, File()] = None,
+    textures: Annotated[UploadFile | None, File()] = None,
+    extra_vdf: Annotated[UploadFile | None, File()] = None,
+    include_textures: Annotated[str, Form()] = "false",
 ) -> Response:
-    name = file.filename or "upload.bin"
-    data = await file.read()
-    if not data:
-        raise HTTPException(400, detail="Leere Datei.")
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, detail="Datei zu groß (max. 512 MiB).")
+    name, data = await _read_upload(file, label="upload.bin")
 
     lower = name.lower()
     if not lower.endswith((".zen", ".msh", ".mrm")):
@@ -267,8 +334,18 @@ async def convert(
             detail="Nur .zen, .msh oder .mrm — für .vdf bitte /api/vdf/list bzw. /api/vdf/convert.",
         )
 
+    companions = await _collect_companions(meshes, textures, extra_vdf, meshes_addon)
+    want_tex = _parse_include_textures(include_textures) or any(
+        is_texture_sidecar_name(n) for n, _ in companions
+    )
+
     try:
-        result = convert_bytes(data, name)
+        result = convert_bytes(
+            data,
+            name,
+            companion_archives=companions or None,
+            include_textures=want_tex,
+        )
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 — surface parse errors to UI
@@ -297,17 +374,27 @@ async def vdf_list(file: Annotated[UploadFile, File(...)]) -> JSONResponse:
         raise HTTPException(500, detail=f"VDF konnte nicht gelesen werden: {exc}") from exc
 
     convertible = [e for e in entries if e["convertible"]]
+    role = "meshes" if is_mesh_sidecar_name(name) else (
+        "textures" if is_texture_sidecar_name(name) else "archive"
+    )
+    hint = (
+        "Meshes-Archiv — zusammen mit WORLD.ZEN / Worlds.vdf droppen (VOB-Auflösung)."
+        if role == "meshes"
+        else (
+            "Konvertierbare Einträge (.zen/.msh/.mrm)."
+            if convertible
+            else "Keine .zen/.msh/.mrm in dieser VDF — ggf. Worlds.vdf prüfen."
+        )
+    )
     return JSONResponse(
         {
             "archive": name,
+            "role": role,
             "total": len(entries),
             "convertibleCount": len(convertible),
             "entries": convertible if convertible else entries[:100],
-            "hint": (
-                "Konvertierbare Einträge (.zen/.msh/.mrm)."
-                if convertible
-                else "Keine .zen/.msh/.mrm in dieser VDF — ggf. Worlds.vdf prüfen."
-            ),
+            "hint": hint,
+            "gothicDataDir": str(gothic_data_dir()) if gothic_data_dir() else None,
         }
     )
 
@@ -316,18 +403,31 @@ async def vdf_list(file: Annotated[UploadFile, File(...)]) -> JSONResponse:
 async def vdf_convert(
     file: Annotated[UploadFile, File(...)],
     entry: Annotated[str, Form(...)],
+    meshes: Annotated[UploadFile | None, File()] = None,
+    meshes_addon: Annotated[UploadFile | None, File()] = None,
+    textures: Annotated[UploadFile | None, File()] = None,
+    extra_vdf: Annotated[UploadFile | None, File()] = None,
+    include_textures: Annotated[str, Form()] = "false",
 ) -> Response:
-    name = file.filename or "archive.vdf"
-    data = await file.read()
-    if not data:
-        raise HTTPException(400, detail="Leere VDF.")
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, detail="VDF zu groß (max. 512 MiB).")
+    name, data = await _read_upload(file, label="archive.vdf")
+    if not name.lower().endswith(".vdf"):
+        raise HTTPException(400, detail="Erwarte eine .vdf-Datei.")
     if not entry.strip():
         raise HTTPException(400, detail="Parameter entry fehlt.")
 
+    companions = await _collect_companions(meshes, textures, extra_vdf, meshes_addon)
+    want_tex = _parse_include_textures(include_textures) or any(
+        is_texture_sidecar_name(n) for n, _ in companions
+    )
+
     try:
-        result = convert_vdf_entry(data, entry.strip())
+        result = convert_vdf_entry(
+            data,
+            entry.strip(),
+            companion_archives=companions or None,
+            include_textures=want_tex,
+            archive_name=name,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(404, detail=str(exc)) from exc
     except ValueError as exc:

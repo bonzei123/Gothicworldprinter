@@ -1,0 +1,12 @@
+# Copy to docker-compose.override.yml (Compose merges automatically) OR:
+#   docker compose -f docker-compose.yml -f docker-compose.gothic-data.example.yml up --build
+#
+# Adjust the host path to your Gothic (or Gothic II) Data directory.
+services:
+  gothic-print-worlds:
+    environment:
+      GOTHIC_DATA_DIR: /gothic-data
+    volumes:
+      # G1:  .../Gothic/Data
+      # G2:  .../Gothic II/Data
+      - /volume1/games/Gothic/Data:/gothic-data:ro

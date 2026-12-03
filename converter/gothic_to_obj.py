@@ -11,10 +11,12 @@ VOBs resolve from a mounted VFS (Meshes.vdf) as ``VOB_*`` objects.
 
 from __future__ import annotations
 
+import os
+import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Sequence
 
 from zenkit import (
     Mesh,
@@ -30,6 +32,11 @@ from zenkit.vob import VirtualObject
 from mesh_layers import classify_compiled_mesh
 
 NATIVE_MESH_SUFFIXES = {".zen", ".msh", ".mrm"}
+
+# Sidecar archives auto-mounted from GOTHIC_DATA_DIR (game Data folder).
+_MESH_VDF_STEM = re.compile(r"^meshes(_addon)?$", re.IGNORECASE)
+_TEXTURE_VDF_STEM = re.compile(r"^textures(_addon)?$", re.IGNORECASE)
+_PATCH_TEXTURE_STEM = re.compile(r"^textures_.+", re.IGNORECASE)
 
 # Visuals we can turn into printable triangles when the file is in the VFS.
 _RESOLVABLE_VISUALS = {
@@ -88,6 +95,10 @@ class ConvertResult:
     unresolved_vobs: int = 0
     warning: str = ""
     notes: list[str] = field(default_factory=list)
+    mounted_archives: list[str] = field(default_factory=list)
+
+
+ArchiveInput = Path | tuple[str, bytes]
 
 
 def _vec3(p) -> tuple[float, float, float]:
@@ -634,8 +645,15 @@ def convert_bytes(
     filename: str,
     *,
     vfs: Vfs | None = None,
+    companion_archives: Sequence[ArchiveInput] | None = None,
+    data_dir: str | Path | None = None,
+    include_textures: bool = False,
 ) -> ConvertResult:
-    """Detect format from filename and convert bytes to OBJ."""
+    """Detect format from filename and convert bytes to OBJ.
+
+    For ``.zen``, companion Meshes.vdf uploads and/or ``GOTHIC_DATA_DIR`` are
+    mounted so VOB visuals resolve to printable geometry.
+    """
     lower = filename.lower()
     stem = Path(filename).stem
 
@@ -650,26 +668,139 @@ def convert_bytes(
         return result
 
     if lower.endswith(".zen"):
+        mounted: list[str] = []
+        active_vfs = vfs
+        if active_vfs is None and (companion_archives or data_dir or gothic_data_dir()):
+            active_vfs, mounted = build_vfs(
+                companion_archives,
+                data_dir=data_dir,
+                include_textures=include_textures,
+            )
         world = World.load(data)
-        result = world_to_obj(world, object_name=stem or "LEVEL", vfs=vfs)
+        result = world_to_obj(world, object_name=stem or "LEVEL", vfs=active_vfs)
         result.source_format = "zen"
+        if mounted:
+            result.mounted_archives = mounted
+            result.notes.append("VFS: " + ", ".join(mounted))
         return result
 
     raise ValueError(f"Unbekanntes Format: {filename} (erwartet .zen / .msh / .mrm)")
 
 
-def convert_path(path: str | Path) -> ConvertResult:
+def convert_path(path: str | Path, **kwargs) -> ConvertResult:
     path = Path(path)
-    return convert_bytes(path.read_bytes(), path.name)
+    return convert_bytes(path.read_bytes(), path.name, **kwargs)
 
 
-def _mount_vdf(data: bytes) -> Vfs:
-    # Docker/Linux historically used /tmp; on Windows that path does not exist.
-    # Keep a stable filename so remounts overwrite the previous upload buffer.
-    tmp = Path(tempfile.gettempdir()) / "gpw-upload.vdf"
-    tmp.write_bytes(data)
-    vfs = Vfs()
-    vfs.mount_disk(str(tmp), clobber=VfsOverwriteBehavior.OLDER)
+def gothic_data_dir() -> Path | None:
+    """Optional game ``Data`` folder (Docker volume or host path)."""
+    raw = (os.environ.get("GOTHIC_DATA_DIR") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    return path if path.is_dir() else None
+
+
+def discover_sidecar_vdfs(
+    data_dir: str | Path,
+    *,
+    include_textures: bool = False,
+) -> list[Path]:
+    """Find meshes*.vdf (+ optional textures*) inside a Gothic Data directory."""
+    root = Path(data_dir)
+    if not root.is_dir():
+        return []
+    found: list[Path] = []
+    for path in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if not path.is_file() or path.suffix.lower() != ".vdf":
+            continue
+        stem = path.stem
+        if _MESH_VDF_STEM.match(stem):
+            found.append(path)
+            continue
+        if include_textures and (
+            _TEXTURE_VDF_STEM.match(stem) or _PATCH_TEXTURE_STEM.match(stem)
+        ):
+            found.append(path)
+    return found
+
+
+def is_mesh_sidecar_name(name: str) -> bool:
+    stem = Path(name).stem
+    return bool(_MESH_VDF_STEM.match(stem))
+
+
+def is_texture_sidecar_name(name: str) -> bool:
+    stem = Path(name).stem
+    return bool(_TEXTURE_VDF_STEM.match(stem) or _PATCH_TEXTURE_STEM.match(stem))
+
+
+def _archive_label(item: ArchiveInput) -> str:
+    if isinstance(item, Path):
+        return item.name
+    return Path(item[0]).name or "upload.vdf"
+
+
+def _materialize_archive(item: ArchiveInput, dest_dir: Path, index: int) -> Path:
+    if isinstance(item, Path):
+        if not item.is_file():
+            raise FileNotFoundError(f"VDF nicht gefunden: {item}")
+        return item
+    name, data = item
+    safe = Path(name).name or f"archive{index}.vdf"
+    path = dest_dir / f"{index:02d}_{safe}"
+    path.write_bytes(data)
+    return path
+
+
+def mount_archives(
+    archives: Sequence[ArchiveInput],
+    *,
+    vfs: Vfs | None = None,
+) -> tuple[Vfs, list[str]]:
+    """Mount one or more VDF disks into a single VFS (world + meshes + …)."""
+    if not archives:
+        raise ValueError("Keine VDF zum Mounten.")
+    active = vfs or Vfs()
+    # Persist upload buffers under a unique temp dir for this mount set.
+    tmp = Path(tempfile.mkdtemp(prefix="gpw-vfs-"))
+    labels: list[str] = []
+    for i, item in enumerate(archives):
+        path = _materialize_archive(item, tmp, i)
+        active.mount_disk(str(path), clobber=VfsOverwriteBehavior.OLDER)
+        labels.append(_archive_label(item))
+    return active, labels
+
+
+def build_vfs(
+    companion_archives: Sequence[ArchiveInput] | None = None,
+    *,
+    data_dir: str | Path | None = None,
+    include_textures: bool = False,
+    primary: ArchiveInput | None = None,
+) -> tuple[Vfs | None, list[str]]:
+    """Assemble VFS from explicit uploads + optional game Data directory."""
+    mounts: list[ArchiveInput] = []
+    if primary is not None:
+        mounts.append(primary)
+    if companion_archives:
+        mounts.extend(companion_archives)
+
+    root = Path(data_dir) if data_dir else gothic_data_dir()
+    if root is not None:
+        for path in discover_sidecar_vdfs(root, include_textures=include_textures):
+            # Skip duplicates already provided as uploads (by basename).
+            names = {_archive_label(m).lower() for m in mounts}
+            if path.name.lower() not in names:
+                mounts.append(path)
+
+    if not mounts:
+        return None, []
+    return mount_archives(mounts)
+
+
+def _mount_vdf(data: bytes, *, filename: str = "gpw-upload.vdf") -> Vfs:
+    vfs, _labels = mount_archives([(filename, data)])
     return vfs
 
 
@@ -726,11 +857,29 @@ def extract_vdf_entry(data: bytes, entry_path: str) -> bytes:
     return bytes(node.data)
 
 
-def convert_vdf_entry(data: bytes, entry_path: str) -> ConvertResult:
-    vfs = _mount_vdf(data)
+def convert_vdf_entry(
+    data: bytes,
+    entry_path: str,
+    *,
+    companion_archives: Sequence[ArchiveInput] | None = None,
+    data_dir: str | Path | None = None,
+    include_textures: bool = False,
+    archive_name: str = "world.vdf",
+) -> ConvertResult:
+    """Convert a ZEN/MSH/MRM inside a Worlds VDF, co-mounting Meshes.vdf when given."""
+    vfs, labels = build_vfs(
+        companion_archives,
+        data_dir=data_dir,
+        include_textures=include_textures,
+        primary=(archive_name, data),
+    )
+    assert vfs is not None
     node = vfs.find(entry_path) or vfs.find(Path(entry_path).name)
     if node is None or not node.is_file():
         raise FileNotFoundError(f"Eintrag nicht gefunden in VDF: {entry_path}")
     payload = bytes(node.data)
-    # Same VFS may hold MRM/MSH for VOB visuals (rare in Worlds.vdf, common if merged).
-    return convert_bytes(payload, Path(entry_path).name, vfs=vfs)
+    result = convert_bytes(payload, Path(entry_path).name, vfs=vfs)
+    result.mounted_archives = labels
+    if labels:
+        result.notes.append("VFS: " + ", ".join(labels))
+    return result
