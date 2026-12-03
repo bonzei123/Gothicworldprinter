@@ -2,11 +2,12 @@ import { Group, Mesh, MeshStandardMaterial } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
-import type { MeshFormat } from '../types'
-
 const gltfLoader = new GLTFLoader()
 const objLoader = new OBJLoader()
 const stlLoader = new STLLoader()
+
+/** Formats the browser Three.js loaders handle directly (after optional ZenKit convert). */
+export type BrowserMeshFormat = 'gltf' | 'glb' | 'obj' | 'stl'
 
 function ensureMaterials(root: Group) {
   root.traverse((child) => {
@@ -26,7 +27,7 @@ function ensureMaterials(root: Group) {
 
 export async function loadMeshFromUrl(
   url: string,
-  format: MeshFormat,
+  format: BrowserMeshFormat,
 ): Promise<Group> {
   if (format === 'gltf' || format === 'glb') {
     const gltf = await gltfLoader.loadAsync(url)
