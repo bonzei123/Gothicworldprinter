@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import traceback
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,6 +15,16 @@ from gothic_to_obj import (
     convert_bytes,
     convert_vdf_entry,
     list_vdf_entries,
+)
+from projects import (
+    MeshPayload,
+    delete_project,
+    get_project,
+    list_projects,
+    projects_root,
+    read_mesh_obj,
+    save_project,
+    slugify,
 )
 
 app = FastAPI(title="Gothic Print Worlds Converter", version="1.1.0")
@@ -41,6 +51,7 @@ app.add_middleware(
         "X-GPW-Is-Volume",
         "X-GPW-Export-Layers",
         "X-GPW-Chunk-Count",
+        "X-GPW-Layer",
         "Content-Disposition",
     ],
 )
@@ -84,7 +95,158 @@ def _obj_response(result, source_name: str) -> Response:
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"ok": True, "engine": "zenkit", "export": "chunks-v1"}
+    root = projects_root()
+    return {
+        "ok": True,
+        "engine": "zenkit",
+        "export": "chunks-v1",
+        "projects": "v1",
+        "projectsRoot": str(root),
+    }
+
+
+@app.get("/api/projects")
+def projects_list() -> JSONResponse:
+    return JSONResponse({"projects": list_projects(), "root": str(projects_root())})
+
+
+@app.get("/api/projects/{slug}")
+def projects_get(slug: str) -> JSONResponse:
+    try:
+        return JSONResponse(get_project(slug))
+    except FileNotFoundError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+
+
+@app.get("/api/projects/{slug}/meshes/{mesh_id}")
+def projects_mesh(slug: str, mesh_id: str) -> Response:
+    try:
+        obj_text, mesh_meta = read_mesh_obj(slug, mesh_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+
+    source = mesh_meta.get("sourceName") or mesh_meta.get("name") or mesh_id
+    headers = {
+        "X-GPW-Format": "obj",
+        "X-GPW-Source": str(source),
+        "X-GPW-Layer": str(mesh_meta.get("layer") or "unknown"),
+        "Content-Disposition": f'attachment; filename="{mesh_id}.obj"',
+    }
+    if mesh_meta.get("vertices") is not None:
+        headers["X-GPW-Vertices"] = str(mesh_meta["vertices"])
+    if mesh_meta.get("faces") is not None:
+        headers["X-GPW-Faces"] = str(mesh_meta["faces"])
+    return PlainTextResponse(content=obj_text, media_type="model/obj", headers=headers)
+
+
+@app.delete("/api/projects/{slug}")
+def projects_delete(slug: str) -> JSONResponse:
+    try:
+        delete_project(slug)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+    return JSONResponse({"ok": True, "slug": slug})
+
+
+@app.post("/api/projects")
+async def projects_save(
+    name: Annotated[str, Form(...)],
+    meshes_meta: Annotated[str, Form(...)],
+    files: Annotated[list[UploadFile], File()],
+    slug: Annotated[str | None, Form()] = None,
+    source_hint: Annotated[str, Form()] = "",
+    meshes_mount: Annotated[str | None, Form()] = None,
+    workshop: Annotated[str | None, Form()] = None,
+    overwrite: Annotated[bool, Form()] = True,
+) -> JSONResponse:
+    """Save a named project with cached OBJ meshes under /data/projects/<slug>/."""
+    try:
+        meta_list = json.loads(meshes_meta)
+        if not isinstance(meta_list, list) or not meta_list:
+            raise ValueError("meshes_meta muss eine nicht-leere JSON-Liste sein.")
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, detail=f"Ungültige meshes_meta: {exc}") from exc
+
+    uploads = list(files)
+    if len(uploads) != len(meta_list):
+        raise HTTPException(
+            400,
+            detail=f"Anzahl Dateien ({len(uploads)}) ≠ meshes_meta ({len(meta_list)}).",
+        )
+
+    mount_obj: dict[str, Any] | None = None
+    if meshes_mount and meshes_mount.strip():
+        try:
+            parsed = json.loads(meshes_mount)
+            if parsed is not None and not isinstance(parsed, dict):
+                raise ValueError("meshes_mount muss ein JSON-Objekt sein.")
+            mount_obj = parsed
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(400, detail=f"Ungültiges meshes_mount: {exc}") from exc
+
+    workshop_obj: dict[str, Any] | None = None
+    if workshop and workshop.strip():
+        try:
+            parsed = json.loads(workshop)
+            if parsed is not None and not isinstance(parsed, dict):
+                raise ValueError("workshop muss ein JSON-Objekt sein.")
+            workshop_obj = parsed
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(400, detail=f"Ungültiges workshop: {exc}") from exc
+
+    payloads: list[MeshPayload] = []
+    for i, (entry, upload) in enumerate(zip(meta_list, uploads, strict=True)):
+        if not isinstance(entry, dict):
+            raise HTTPException(400, detail=f"meshes_meta[{i}] ist kein Objekt.")
+        raw = await upload.read()
+        if not raw:
+            raise HTTPException(400, detail=f"Leere Mesh-Datei an Index {i}.")
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, detail=f"Mesh {i} zu groß (max. 512 MiB).")
+        try:
+            obj_text = raw.decode("utf-8", errors="replace")
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(400, detail=f"OBJ Encoding Index {i}: {exc}") from exc
+
+        payloads.append(
+            MeshPayload(
+                id=str(entry.get("id") or f"mesh-{i + 1:03d}"),
+                name=str(entry.get("name") or upload.filename or f"mesh-{i + 1}"),
+                layer=str(entry.get("layer") or "unknown"),
+                format=str(entry.get("format") or "obj"),
+                source_name=str(entry.get("sourceName") or entry.get("name") or ""),
+                size_bytes=len(raw),
+                obj_text=obj_text,
+                vertices=entry.get("vertices"),
+                faces=entry.get("faces"),
+            )
+        )
+
+    try:
+        saved = save_project(
+            name=name,
+            slug=slug or slugify(name),
+            meshes=payloads,
+            source_hint=source_hint or "",
+            meshes_mount=mount_obj,
+            workshop=workshop_obj,
+            overwrite=bool(overwrite),
+        )
+    except FileExistsError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        tb = traceback.format_exc(limit=3)
+        raise HTTPException(500, detail=f"Projekt speichern fehlgeschlagen: {exc}\n{tb}") from exc
+
+    return JSONResponse(saved)
 
 
 @app.post("/api/convert")

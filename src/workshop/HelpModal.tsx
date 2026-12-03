@@ -43,6 +43,11 @@ export function HelpModal() {
             Optional offline: KrxImpExp, Phoenix <code>zmodel</code> oder BZen — wenn du Texturen /
             VOBs brauchst.
           </li>
+          <li>
+            Nach dem Import: <strong>Als Projekt speichern</strong> (z. B. „G1 Kolonie“) — beim
+            nächsten Mal unter Projekte öffnen, ohne ZenKit erneut laufen zu lassen. Cache liegt unter{' '}
+            <code>/data/projects/&lt;slug&gt;/</code> (Docker-Volume).
+          </li>
         </ol>
         <p className="help-blurb">
           Smoke-Test ohne Spiel-Assets: <code>/fixtures/mesh0.mrm</code> oder{' '}

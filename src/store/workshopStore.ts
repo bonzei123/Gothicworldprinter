@@ -66,10 +66,13 @@ type WorkshopState = {
   helpOpen: boolean
   dropActive: boolean
   loadingCount: number
+  activeProjectSlug: string | null
+  activeProjectName: string | null
 
   addImportMeta: (entry: Omit<ImportEntry, 'object' | 'triangleHint' | 'loadError'> & { object?: Object3D | null }) => void
   setImportObject: (id: string, object: Object3D | null, triangleHint: number | null, error?: string | null) => void
   removeImport: (id: string) => void
+  clearImports: () => void
   setLayer: (id: string, layer: LayerTag) => void
   setShowTerrain: (v: boolean) => void
   setShowProps: (v: boolean) => void
@@ -88,6 +91,7 @@ type WorkshopState = {
   setHelpOpen: (v: boolean) => void
   setDropActive: (v: boolean) => void
   bumpLoading: (delta: number) => void
+  setActiveProject: (slug: string | null, name?: string | null) => void
 }
 
 export const useWorkshopStore = create<WorkshopState>((set, get) => ({
@@ -108,6 +112,8 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
   helpOpen: false,
   dropActive: false,
   loadingCount: 0,
+  activeProjectSlug: null,
+  activeProjectName: null,
 
   addImportMeta: (entry) =>
     set((s) => ({
@@ -141,6 +147,20 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
           ? 'Die Truhe ist leer — wirf eine Welt hinein.'
           : `${s.imports.length - 1} Mesh(es) im Atlas.`,
     }))
+  },
+
+  clearImports: () => {
+    for (const item of get().imports) {
+      if (item?.objectUrl?.startsWith('blob:')) URL.revokeObjectURL(item.objectUrl)
+    }
+    set({
+      imports: [],
+      selectedChunks: [],
+      worldBounds: null,
+      peelActive: false,
+      peelLift: 0,
+      status: 'Die Truhe ist leer — wirf eine Welt hinein.',
+    })
   },
 
   setLayer: (id, layer) =>
@@ -190,6 +210,11 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
   setDropActive: (dropActive) => set({ dropActive }),
   bumpLoading: (delta) =>
     set((s) => ({ loadingCount: Math.max(0, s.loadingCount + delta) })),
+  setActiveProject: (slug, name = null) =>
+    set({
+      activeProjectSlug: slug,
+      activeProjectName: slug ? name ?? slug : null,
+    }),
 }))
 
 export function getActiveScale(state: {

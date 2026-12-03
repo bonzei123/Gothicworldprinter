@@ -3,6 +3,7 @@ import { AtlasCanvas } from '../atlas/AtlasScene'
 import { useWorkshopStore } from '../store/workshopStore'
 import { ingestFiles as ingestDroppedFiles } from '../import/ingest'
 import { ImportPanel } from '../workshop/ImportPanel'
+import { ProjectsPanel } from '../workshop/ProjectsPanel'
 import { LayersPanel } from '../workshop/LayersPanel'
 import { ChunkPanel } from '../workshop/ChunkPanel'
 import { ScalePanel } from '../workshop/ScalePanel'
@@ -106,6 +107,7 @@ export function WorkshopApp() {
         <aside className="toolbox" aria-label="Werkzeugkasten">
           <div className="toolbox-scroll">
             <ImportPanel />
+            <ProjectsPanel />
             <LayersPanel />
             <ScalePanel />
             <ChunkPanel />

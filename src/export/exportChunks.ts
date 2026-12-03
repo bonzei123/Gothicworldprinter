@@ -2,6 +2,11 @@ import { Matrix4, Mesh, Vector3, type Object3D } from 'three'
 import { exportChunks as apiExportChunks, type ChunkExportMeta } from '../import/nativeConvert'
 import type { ChunkCell, ImportEntry } from '../store/workshopStore'
 
+/** Serialize one atlas import to OBJ (project cache / per-mesh persist). */
+export function serializeEntryToObj(entry: ImportEntry): string {
+  return serializeImportsToObj([entry], { includeTerrain: true, includeProps: true })
+}
+
 /** Serialize atlas meshes to Wavefront OBJ, preserving object names for layer filters. */
 export function serializeImportsToObj(
   imports: ImportEntry[],

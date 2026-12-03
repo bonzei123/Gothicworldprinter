@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 
+# Persistent project cache (compose volume → /data)
+DATA_DIR="${GPW_DATA_DIR:-/data}"
+mkdir -p "${DATA_DIR}/projects"
+
 # Converter API on loopback; nginx fronts UI + /api on :80
 python3 -m uvicorn app:app --app-dir /opt/converter --host 127.0.0.1 --port 8080 &
 UVICORN_PID=$!

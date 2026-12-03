@@ -17,6 +17,12 @@ import {
   listVdf,
   type NativeConvertMeta,
 } from './nativeConvert'
+import {
+  fetchProjectMeshObj,
+  getProject,
+  type ProjectDetail,
+} from './projectsApi'
+import type { ScalePresetId } from '../types'
 
 function layerLabel(layer: LayerTag) {
   if (layer === 'terrain') return 'Terrain'
@@ -382,6 +388,83 @@ async function ingestVdf(file: File) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'VDF-Fehler'
     store.setStatus(`VDF konnte nicht gelesen werden (${file.name}): ${msg}`)
+  } finally {
+    store.bumpLoading(-1)
+  }
+}
+
+/** Open a saved project from disk cache — no ZenKit re-convert. */
+export async function openProject(slug: string): Promise<ProjectDetail> {
+  const store = useWorkshopStore.getState()
+  store.bumpLoading(1)
+  store.setStatus(`Öffne Projekt „${slug}“ aus dem Cache…`)
+  try {
+    const project = await getProject(slug)
+    store.clearImports()
+    store.setActiveProject(project.slug, project.name)
+
+    // Default layers on so cached meshes are visible; workshop prefs may refine.
+    ensureLayersVisible()
+    const workshop = project.workshop || {}
+    if (typeof workshop.chunkCellSize === 'number') {
+      store.setChunkCellSize(workshop.chunkCellSize)
+    }
+    if (typeof workshop.showTerrain === 'boolean') {
+      store.setShowTerrain(workshop.showTerrain)
+    }
+    if (typeof workshop.showProps === 'boolean') {
+      store.setShowProps(workshop.showProps)
+    }
+    if (typeof workshop.scalePresetId === 'string') {
+      store.setScalePresetId(workshop.scalePresetId as ScalePresetId)
+    }
+    if (typeof workshop.customWorldUnitsPerZoll === 'number') {
+      store.setCustomWorldUnitsPerZoll(workshop.customWorldUnitsPerZoll)
+    }
+
+    let loaded = 0
+    for (const mesh of project.meshes || []) {
+      store.setStatus(`Projekt ${project.name}: lade ${mesh.name}…`)
+      try {
+        const { objText } = await fetchProjectMeshObj(project.slug, mesh.id)
+        if (!objText.trim()) {
+          pushFailedImport(mesh.name, 'obj', mesh.sizeBytes || 0, 'Leerer Projekt-Cache.')
+          continue
+        }
+        const blob = new Blob([objText], { type: 'model/obj' })
+        const objectUrl = URL.createObjectURL(blob)
+        const object = await loadMeshFromUrl(objectUrl, 'obj')
+        const layer = (mesh.layer as LayerTag) || 'unknown'
+        const ok = await registerLoadedObject(
+          mesh.name,
+          'obj',
+          object,
+          mesh.sizeBytes || objText.length,
+          objectUrl,
+          layer,
+          `Projekt „${project.name}“: ${mesh.name} aus Cache.`,
+        )
+        if (ok) loaded += 1
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Ladefehler'
+        pushFailedImport(mesh.name, 'obj', mesh.sizeBytes || 0, msg)
+      }
+    }
+
+    const mountHint = project.meshesMount?.label || project.meshesMount?.path
+    store.setStatus(
+      loaded > 0
+        ? `Projekt „${project.name}“ geöffnet — ${loaded} Mesh(es) aus Cache${
+            mountHint ? ` · Meshes-Mount: ${mountHint}` : ''
+          }.`
+        : `Projekt „${project.name}“ ohne ladbare Meshes.`,
+    )
+    if (loaded > 0) store.requestFit()
+    return project
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Projektfehler'
+    store.setStatus(`Projekt konnte nicht geöffnet werden: ${msg}`)
+    throw err
   } finally {
     store.bumpLoading(-1)
   }

@@ -7,4 +7,14 @@ services:
     network_mode: bridge
     ports:
       - "7654:80"
+    volumes:
+      # Persistent projects + mesh cache (Synology: bind a DSM shared folder)
+      # Example: /volume1/docker/gothic-print-worlds/data:/data
+      - gpw-data:/data
+    environment:
+      GPW_DATA_DIR: /data
     restart: unless-stopped
+
+volumes:
+  gpw-data:
+    name: gothic-print-worlds-data

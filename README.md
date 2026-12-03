@@ -23,11 +23,52 @@ docker compose up --build
 Im Browser öffnen: **http://localhost:7654**
 
 Health-Check: `http://localhost:7654/healthz` → `ok`  
-Converter-API: `http://localhost:7654/api/health` → `{"ok":true,…}`
+Converter-API: `http://localhost:7654/api/health` → `{"ok":true,…,"projects":"v1"}`  
+Projekte: `http://localhost:7654/api/projects`
 
 Stoppen: `Ctrl+C` bzw. `docker compose down`
 
 Ein Container: **nginx** (UI) + **ZenKit-Konverter** (FastAPI). `docker-compose.yml` nutzt `network_mode: bridge` (Docker-Default-Bridge), damit Compose **kein** neues Projekt-Netzwerk aus den knappen Default-IPAM-Pools anlegt — wichtig auf Synology NAS.
+
+Persistente Projekte/Karten liegen unter **`/data/projects/<slug>/`** im Container (Compose-Volume `gothic-print-worlds-data`). So importierst du z. B. G1/G2 einmal und öffnest später den Cache ohne Neu-Konvertierung.
+
+### Synology: Daten-Volume mounten
+
+Standard ist ein benanntes Docker-Volume. Für einen sichtbaren DSM-Ordner in `docker-compose.yml` den Bind-Mount setzen:
+
+```yaml
+services:
+  gothic-print-worlds:
+    # …
+    network_mode: bridge
+    ports:
+      - "7654:80"
+    volumes:
+      # DSM-Freigabe anpassen — Ordner vorher in File Station anlegen
+      - /volume1/docker/gothic-print-worlds/data:/data
+    environment:
+      GPW_DATA_DIR: /data
+```
+
+Dann:
+
+```bash
+mkdir -p /volume1/docker/gothic-print-worlds/data
+docker compose up --build -d
+```
+
+Struktur auf dem NAS:
+
+```text
+…/data/projects/
+  g1-kolonie/
+    project.json          # Name, Layer-Tags, optionale Meshes.VDF-Mount-Refs
+    meshes/
+      mesh-001.obj        # gecachte konvertierte Geometrie
+      …
+```
+
+In der UI: nach dem Import **Als Projekt speichern**, später unter **Projekte / Karten** → **Öffnen**.
 
 ### Troubleshooting: kein freier IPv4-Pool
 
@@ -127,6 +168,8 @@ npm run preview
 | World.mesh → Terrain / ARCH / Vegetation (Material + Topologie) | umgesetzt |
 | Chunk-Export STL / 3MF (Sockel, AABB-Clip, multi-body Infill) | umgesetzt |
 | Print-Ready-Checkliste | Backend Watertight/Manifold |
+| Persistente Projekte / Karten (`/data/projects`, DE-UI) | umgesetzt |
+| Projekt öffnen ohne Neu-Konvertierung (OBJ-Cache) | umgesetzt |
 
 ---
 
