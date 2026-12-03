@@ -1,7 +1,10 @@
+# Synology / busy Docker hosts: use the engine default bridge so Compose
+# does not allocate a new project network from scarce default IPAM pools.
 services:
   gothic-print-worlds:
     build: .
     image: gothic-print-worlds:v1
+    network_mode: bridge
     ports:
       - "7654:80"
     restart: unless-stopped

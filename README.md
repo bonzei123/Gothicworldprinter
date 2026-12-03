@@ -26,6 +26,27 @@ Health-Check: `http://localhost:7654/healthz` → `ok`
 
 Stoppen: `Ctrl+C` bzw. `docker compose down`
 
+`docker-compose.yml` nutzt `network_mode: bridge` (Docker-Default-Bridge), damit Compose **kein** neues Projekt-Netzwerk aus den knappen Default-IPAM-Pools anlegt — wichtig auf Synology NAS.
+
+### Troubleshooting: kein freier IPv4-Pool
+
+Fehler z. B.:
+
+```text
+failed to create network …_default: could not find an available,
+non-overlapping IPv4 address pool among the defaults to assign to the network
+```
+
+1. Neueste `docker-compose.yml` von `main` pullen (`network_mode: bridge`).
+2. Alternativ ohne Compose-Netzwerk, nach erfolgreichem Build:
+
+```bash
+docker build -t gothic-print-worlds:v1 .
+docker run -d --name gothic-print-worlds --restart unless-stopped -p 7654:80 gothic-print-worlds:v1
+```
+
+3. Optional: altes Compose-Netzwerk entfernen (`docker network ls`, dann `docker network rm …`), wenn es hängt.
+
 ---
 
 ## Lokal mit npm (Entwicklung)
