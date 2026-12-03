@@ -48,6 +48,16 @@ docker run -d --name gothic-print-worlds --restart unless-stopped -p 7654:80 got
 
 3. Optional: altes Compose-Netzwerk entfernen (`docker network ls`, dann `docker network rm …`), wenn es hängt.
 
+### Troubleshooting: `GLIBCXX_3.4.32' not found` (ZenKit)
+
+Der Konverter braucht `libstdc++` mit **GLIBCXX_3.4.32+** (Debian **trixie** / GCC 14). Ältere Images auf Bookworm crashen beim Import von `zenkit/native/linux-x64.so`. Neueste `Dockerfile` von `main` pullen und neu bauen:
+
+```bash
+docker compose up --build -d
+```
+
+Im Image prüft der Build `strings …/libstdc++.so.6 | grep GLIBCXX_3.4.32`.
+
 ---
 
 ## Nativer Gothic-Import (kein Blender)

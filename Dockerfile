@@ -11,15 +11,26 @@ COPY src ./src
 
 RUN npm run build
 
-FROM python:3.12-slim-bookworm AS runtime
+# Debian trixie (GCC 14 libstdc++) provides GLIBCXX_3.4.32+ required by
+# zenkit's prebuilt linux-x64.so. Bookworm's libstdc++ tops out earlier and
+# crashes the converter on Synology / older Docker hosts that do not inject
+# a newer host libstdc++ into the container.
+FROM python:3.12-slim-trixie AS runtime
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends nginx wget libstdc++6 ca-certificates \
+  && apt-get install -y --no-install-recommends nginx wget libstdc++6 ca-certificates binutils \
+  && LIBSTDCPP="$(ls /lib/x86_64-linux-gnu/libstdc++.so.6 /usr/lib/x86_64-linux-gnu/libstdc++.so.6 2>/dev/null | head -1)" \
+  && test -n "$LIBSTDCPP" \
+  && strings "$LIBSTDCPP" | grep -q 'GLIBCXX_3.4.32' \
+  && echo "OK: $LIBSTDCPP provides GLIBCXX_3.4.32" \
+  && apt-get purge -y binutils \
+  && apt-get autoremove -y \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/converter
 COPY converter/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+  && python -c "import zenkit; print('OK: zenkit native .so loaded')"
 
 COPY converter/ ./
 COPY scripts/start.sh /usr/local/bin/gpw-start.sh
