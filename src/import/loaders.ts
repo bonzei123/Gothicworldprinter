@@ -1,0 +1,66 @@
+import { Group, Mesh, MeshStandardMaterial } from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
+import type { MeshFormat } from '../types'
+
+const gltfLoader = new GLTFLoader()
+const objLoader = new OBJLoader()
+const stlLoader = new STLLoader()
+
+function ensureMaterials(root: Group) {
+  root.traverse((child) => {
+    if (child instanceof Mesh) {
+      child.castShadow = true
+      child.receiveShadow = true
+      if (!child.material) {
+        child.material = new MeshStandardMaterial({
+          color: '#6e7468',
+          roughness: 0.85,
+          metalness: 0.05,
+        })
+      }
+    }
+  })
+}
+
+export async function loadMeshFromUrl(
+  url: string,
+  format: MeshFormat,
+): Promise<Group> {
+  if (format === 'gltf' || format === 'glb') {
+    const gltf = await gltfLoader.loadAsync(url)
+    const root = new Group()
+    root.name = 'gltf-root'
+    root.add(gltf.scene)
+    ensureMaterials(root)
+    return root
+  }
+
+  if (format === 'obj') {
+    const obj = await objLoader.loadAsync(url)
+    const root = obj instanceof Group ? obj : new Group().add(obj)
+    root.name = 'obj-root'
+    ensureMaterials(root)
+    return root
+  }
+
+  // STL
+  const geometry = await stlLoader.loadAsync(url)
+  geometry.computeVertexNormals()
+  const mesh = new Mesh(
+    geometry,
+    new MeshStandardMaterial({
+      color: '#7a8174',
+      roughness: 0.9,
+      metalness: 0.02,
+      flatShading: false,
+    }),
+  )
+  mesh.castShadow = true
+  mesh.receiveShadow = true
+  const root = new Group()
+  root.name = 'stl-root'
+  root.add(mesh)
+  return root
+}
