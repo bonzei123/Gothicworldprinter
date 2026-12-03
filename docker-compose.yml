@@ -3,5 +3,5 @@ services:
     build: .
     image: gothic-print-worlds:v1
     ports:
-      - "8080:80"
+      - "7654:80"
     restart: unless-stopped

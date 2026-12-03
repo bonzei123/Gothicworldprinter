@@ -20,9 +20,9 @@ cd Gothicworldprinter
 docker compose up --build
 ```
 
-Im Browser öffnen: **http://localhost:8080**
+Im Browser öffnen: **http://localhost:7654**
 
-Health-Check: `http://localhost:8080/healthz` → `ok`
+Health-Check: `http://localhost:7654/healthz` → `ok`
 
 Stoppen: `Ctrl+C` bzw. `docker compose down`
 
