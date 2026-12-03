@@ -13,7 +13,7 @@ export function LayersPanel() {
     <section className="panel">
       <h3 className="panel-title">Schichten</h3>
       <p className="panel-hint">
-        Terrain und Props standardmäßig ein. ZEN: Gelände = World.mesh, Gebäude = VOB_*.
+        Terrain = gefiltertes Gelände (*_TERRAIN). Props = *_ARCH, *_VEGETATION, VOB_*.
       </p>
       <div className="toggle-row">
         <span>Terrain / Gelände</span>

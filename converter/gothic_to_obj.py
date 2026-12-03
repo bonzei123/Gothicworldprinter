@@ -4,8 +4,9 @@ Outdoor WORLD.ZEN geometry lives in World.mesh (compiled with BSP leaf polys).
 ZenKit already leaf-filters that mesh on load — do **not** drop `is_lod` faces
 afterwards or terrain vanishes and only a few building shells remain.
 
-VOBs are separate instances; their visuals resolve from a mounted VFS (Meshes.vdf)
-when available and are emitted as props groups alongside the terrain object.
+``world.mesh`` also bakes buildings / rocks / static trees. We split by material
+keywords + topology into ``*_TERRAIN``, ``*_ARCH`` / ``ARCH_NNN``, ``*_VEGETATION``.
+VOBs resolve from a mounted VFS (Meshes.vdf) as ``VOB_*`` objects.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from zenkit import (
     World,
 )
 from zenkit.vob import VirtualObject
+
+from mesh_layers import classify_compiled_mesh
 
 NATIVE_MESH_SUFFIXES = {".zen", ".msh", ".mrm"}
 
@@ -79,6 +82,8 @@ class ConvertResult:
     bbox_max: tuple[float, float, float]
     terrain_faces: int = 0
     props_faces: int = 0
+    arch_faces: int = 0
+    vegetation_faces: int = 0
     unresolved_vobs: int = 0
     warning: str = ""
     notes: list[str] = field(default_factory=list)
@@ -155,6 +160,53 @@ def _leaf_index_set(world: World) -> set[int] | None:
     return {int(i) for i in leaves}
 
 
+def _emit_layer_objects(
+    lines: list[str],
+    *,
+    object_stem: str,
+    positions: list[tuple[float, float, float]],
+    terrain_faces: list[tuple[int, int, int]],
+    arch_groups: list[list[tuple[int, int, int]]],
+    vegetation_faces: list[tuple[int, int, int]],
+    index_offset: int = 0,
+) -> tuple[int, int, int, int]:
+    """Append shared vertices + TERRAIN / ARCH_* / VEGETATION objects.
+
+    Returns (new_offset, terrain_face_count, arch_face_count, veg_face_count).
+    """
+    stem = _safe_group_name(object_stem)
+    for x, y, z in positions:
+        lines.append(f"v {x:.6f} {y:.6f} {z:.6f}")
+
+    def _faces(tris: list[tuple[int, int, int]]) -> int:
+        count = 0
+        for a, b, c in tris:
+            lines.append(
+                f"f {a + 1 + index_offset} {b + 1 + index_offset} {c + 1 + index_offset}"
+            )
+            count += 1
+        return count
+
+    terrain_count = 0
+    if terrain_faces:
+        lines.append(f"o {stem}_TERRAIN")
+        terrain_count = _faces(terrain_faces)
+
+    arch_count = 0
+    if arch_groups:
+        lines.append(f"o {stem}_ARCH")
+        for gi, group in enumerate(arch_groups, start=1):
+            lines.append(f"g ARCH_{gi:03d}")
+            arch_count += _faces(group)
+
+    veg_count = 0
+    if vegetation_faces:
+        lines.append(f"o {stem}_VEGETATION")
+        veg_count = _faces(vegetation_faces)
+
+    return index_offset + len(positions), terrain_count, arch_count, veg_count
+
+
 def mesh_to_obj(
     mesh: Mesh,
     *,
@@ -163,46 +215,63 @@ def mesh_to_obj(
     allowed_indices: set[int] | None = None,
     already_leaf_filtered: bool = False,
 ) -> ConvertResult:
-    """Export a ZenGin world/compiled Mesh (.MSH / world.mesh) to OBJ."""
-    header: list[str] = [
-        "# Gothic Print Worlds — ZenKit Mesh → OBJ",
-        f"o {_safe_group_name(object_name)}",
-    ]
-
-    positions = mesh.positions
-    for p in positions:
-        header.append(f"v {p.x:.6f} {p.y:.6f} {p.z:.6f}")
-
-    # World.load already keeps BSP leaf polys — skipping is_lod there deletes terrain.
+    """Export a ZenGin world/compiled Mesh (.MSH / world.mesh) to layered OBJ."""
     use_skip_lod = skip_lod and not already_leaf_filtered
-    face_lines, face_count = _emit_mesh_faces(
+    classified = classify_compiled_mesh(
         mesh,
-        skip_lod=use_skip_lod,
         allowed_indices=allowed_indices,
+        skip_lod=use_skip_lod,
     )
     # Standalone MSH: if LOD filter wiped everything, retry with helpers only.
-    if face_count == 0 and len(positions) > 0 and use_skip_lod:
-        face_lines, face_count = _emit_mesh_faces(
+    if (
+        not classified.terrain_faces
+        and not classified.arch_faces
+        and not classified.vegetation_faces
+        and len(classified.positions) > 0
+        and use_skip_lod
+    ):
+        classified = classify_compiled_mesh(
             mesh,
-            skip_lod=False,
             allowed_indices=allowed_indices,
+            skip_lod=False,
         )
 
-    if face_count == 0:
+    if (
+        not classified.terrain_faces
+        and not classified.arch_faces
+        and not classified.vegetation_faces
+    ):
         raise ValueError(
             "Keine druckbare Geometrie gefunden (nur Portale/Ghost oder leeres Mesh)."
         )
 
-    bbox_min, bbox_max = _bbox_from_positions(positions)
+    lines: list[str] = [
+        "# Gothic Print Worlds — ZenKit Mesh → OBJ (layered)",
+        "# Objects: *_TERRAIN, *_ARCH (+ g ARCH_NNN), *_VEGETATION",
+    ]
+    _offset, terrain_n, arch_n, veg_n = _emit_layer_objects(
+        lines,
+        object_stem=object_name,
+        positions=classified.positions,
+        terrain_faces=classified.terrain_faces,
+        arch_groups=classified.arch_groups
+        or ([classified.arch_faces] if classified.arch_faces else []),
+        vegetation_faces=classified.vegetation_faces,
+    )
+    props_n = arch_n + veg_n
+    bbox_min, bbox_max = _bbox_from_xyz(classified.positions)
     return ConvertResult(
-        obj_text="\n".join(header + face_lines) + "\n",
+        obj_text="\n".join(lines) + "\n",
         source_format="msh",
-        vertex_count=len(positions),
-        face_count=face_count,
+        vertex_count=len(classified.positions),
+        face_count=terrain_n + props_n,
         bbox_min=bbox_min,
         bbox_max=bbox_max,
-        terrain_faces=face_count,
-        props_faces=0,
+        terrain_faces=terrain_n,
+        props_faces=props_n,
+        arch_faces=arch_n,
+        vegetation_faces=veg_n,
+        notes=list(classified.notes),
     )
 
 
@@ -456,7 +525,7 @@ def world_to_obj(
     object_name: str = "LEVEL",
     vfs: Vfs | None = None,
 ) -> ConvertResult:
-    """Export World.mesh (terrain/level) + resolvable VOB visuals to one OBJ."""
+    """Export World.mesh (layered) + resolvable VOB visuals to one OBJ."""
     mesh = world.mesh
     if mesh is None or len(mesh.positions) == 0:
         raise ValueError(
@@ -467,7 +536,7 @@ def world_to_obj(
 
     lines: list[str] = [
         "# Gothic Print Worlds — ZenKit World (mesh + VOBs) → OBJ",
-        "# Terrain object: *_TERRAIN — Props: VOB_*",
+        "# Layers: *_TERRAIN, *_ARCH (g ARCH_NNN), *_VEGETATION, VOB_*",
     ]
 
     # World.load leaf-filters via BSP. If the poly list still looks unfiltered
@@ -479,29 +548,36 @@ def world_to_obj(
     if leaf_set is not None and poly_count > 0 and len(leaf_set) < poly_count * 0.98:
         allowed = leaf_set
 
-    terrain_name = f"{_safe_group_name(object_name)}_TERRAIN"
-    lines.append(f"o {terrain_name}")
-    terrain_pts: list[tuple[float, float, float]] = []
-    for p in mesh.positions:
-        xyz = _vec3(p)
-        terrain_pts.append(xyz)
-        lines.append(f"v {xyz[0]:.6f} {xyz[1]:.6f} {xyz[2]:.6f}")
+    classified = classify_compiled_mesh(mesh, allowed_indices=allowed, skip_lod=False)
+    if (
+        not classified.terrain_faces
+        and not classified.arch_faces
+        and not classified.vegetation_faces
+        and poly_count > 0
+        and allowed is not None
+    ):
+        # Leaf allow-list empty/mismatched — classify full helper-filtered mesh.
+        classified = classify_compiled_mesh(mesh, allowed_indices=None, skip_lod=False)
 
-    face_lines, terrain_faces = _emit_mesh_faces(
-        mesh, skip_lod=False, allowed_indices=allowed
+    offset, terrain_faces, arch_faces, veg_faces = _emit_layer_objects(
+        lines,
+        object_stem=object_name,
+        positions=classified.positions,
+        terrain_faces=classified.terrain_faces,
+        arch_groups=classified.arch_groups
+        or ([classified.arch_faces] if classified.arch_faces else []),
+        vegetation_faces=classified.vegetation_faces,
     )
-    if terrain_faces == 0 and poly_count > 0:
-        # Leaf allow-list empty/mismatched — keep helper-filtered full mesh.
-        face_lines, terrain_faces = _emit_mesh_faces(mesh, skip_lod=False)
-    lines.extend(face_lines)
-    offset = len(terrain_pts)
+    terrain_pts = list(classified.positions)
 
-    offset, props_faces, unresolved, vob_pts = _export_vob_visuals(
+    offset, vob_faces, unresolved, vob_pts = _export_vob_visuals(
         lines,
         list(world.root_objects or []),
         vfs=vfs,
         index_offset=offset,
     )
+    baked_props = arch_faces + veg_faces
+    props_faces = baked_props + vob_faces
     all_points = terrain_pts + vob_pts
 
     if terrain_faces == 0 and props_faces == 0:
@@ -511,10 +587,10 @@ def world_to_obj(
         )
 
     warning = ""
-    notes: list[str] = []
+    notes: list[str] = list(classified.notes)
     if terrain_faces == 0 and props_faces > 0:
         warning = (
-            "Nur Props/VOB-Meshes exportiert — Weltmesh (Terrain) fehlt. "
+            "Nur Props/ARCH/VOB-Meshes exportiert — gefiltertes Terrain fehlt. "
             "Schichten-Toggle kann das Gelände nicht herbeizaubern. "
             "Bitte WORLD.ZEN mit kompiliertem Mesh nutzen; VOB-only ZEN reicht nicht."
         )
@@ -524,9 +600,14 @@ def world_to_obj(
             f"{unresolved} VOB-Visuals ohne Mesh in der VFS "
             "(Meshes.vdf / _work/data mitgeben für Gebäude-Props)."
         )
-    if props_faces == 0 and unresolved > 0:
+    if vob_faces == 0 and unresolved > 0:
         notes.append(
-            "Terrain aus World.mesh exportiert; Props fehlen ohne Mesh-Archiv."
+            "Terrain/ARCH aus World.mesh exportiert; VOB-Props fehlen ohne Mesh-Archiv."
+        )
+    if arch_faces or veg_faces:
+        notes.append(
+            f"World.mesh Split: Terrain {terrain_faces}, ARCH {arch_faces}, "
+            f"Vegetation {veg_faces}, VOB {vob_faces}."
         )
 
     bbox_min, bbox_max = _bbox_from_xyz(all_points)
@@ -539,6 +620,8 @@ def world_to_obj(
         bbox_max=bbox_max,
         terrain_faces=terrain_faces,
         props_faces=props_faces,
+        arch_faces=arch_faces,
+        vegetation_faces=veg_faces,
         unresolved_vobs=unresolved,
         warning=warning,
         notes=notes,

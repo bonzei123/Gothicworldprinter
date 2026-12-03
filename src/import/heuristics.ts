@@ -33,6 +33,10 @@ const PROP_KEYS = [
   'statue',
   'item',
   'furniture',
+  'arch',
+  'vegetation',
+  '_arch',
+  '_vegetation',
 ]
 
 export function guessFormat(name: string): MeshFormat | null {
@@ -56,15 +60,28 @@ export function isVdfFormat(name: string): boolean {
   return name.toLowerCase().endsWith('.vdf')
 }
 
-/** OBJ object name → layer (converter emits *_TERRAIN and VOB_*). */
+/** OBJ object name → layer (converter: *_TERRAIN / *_ARCH / *_VEGETATION / VOB_*). */
 export function layerFromObjectName(name: string): LayerTag | null {
   const n = name.toLowerCase()
   if (!n || n === 'obj-root' || n === 'gltf-root' || n === 'stl-root') return null
-  if (n.includes('terrain') || n.endsWith('_terrain') || /(^|_)level($|_)/.test(n)) {
+  // Only filtered ground → terrain. Baked architecture / vegetation stay props.
+  if (n.endsWith('_terrain') || /(^|_)terrain($|_)/.test(n)) {
     return 'terrain'
   }
-  if (n.startsWith('vob') || n.includes('vob_') || PROP_KEYS.some((k) => n.includes(k))) {
+  if (
+    n.endsWith('_arch') ||
+    n.endsWith('_vegetation') ||
+    n.startsWith('vob') ||
+    n.includes('vob_') ||
+    /(^|_)arch($|_)/.test(n) ||
+    n.includes('vegetation') ||
+    PROP_KEYS.some((k) => n.includes(k))
+  ) {
     return 'props'
+  }
+  // Legacy single-object level dumps without suffix → terrain (world mesh).
+  if (/(^|_)level($|_)/.test(n) || n.includes('newworld') || n.includes('oldworld')) {
+    return 'terrain'
   }
   return null
 }

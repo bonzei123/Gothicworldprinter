@@ -96,7 +96,7 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
   showProps: true,
   showGridFloor: true,
   showChunkGrid: true,
-  chunkCellSize: 20,
+  chunkCellSize: 1000,
   selectedChunks: [],
   scalePresetId: 'tisch-kolonie',
   customWorldUnitsPerZoll: 100,
@@ -179,7 +179,7 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
       peelActive,
       peelLift: peelActive ? 1 : 0,
       status: peelActive
-        ? 'Peel Mode: Props heben sich vom Gelände — Geometrie-Split folgt später.'
+        ? 'Peel Mode: ARCH / Vegetation / VOBs heben sich vom Terrain.'
         : 'Peel Mode aus.',
     }),
   setPeelLift: (peelLift) => set({ peelLift }),

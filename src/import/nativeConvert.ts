@@ -4,11 +4,27 @@ export type NativeConvertMeta = {
   faces: number
   terrainFaces: number
   propsFaces: number
+  archFaces: number
+  vegetationFaces: number
   unresolvedVobs: number
   warning: string
   bbox: string
   source: string
   objText: string
+}
+
+export type ChunkExportMeta = {
+  format: string
+  vertices: number
+  faces: number
+  watertight: boolean
+  manifold: boolean
+  isVolume: boolean
+  layers: string
+  chunkCount: number
+  warning: string
+  blob: Blob
+  filename: string
 }
 
 export type VdfEntry = {
@@ -57,11 +73,75 @@ function metaFromResponse(res: Response, objText: string, fallbackSource: string
     faces: Number(res.headers.get('X-GPW-Faces') || 0),
     terrainFaces: Number(res.headers.get('X-GPW-Terrain-Faces') || 0),
     propsFaces: Number(res.headers.get('X-GPW-Props-Faces') || 0),
+    archFaces: Number(res.headers.get('X-GPW-Arch-Faces') || 0),
+    vegetationFaces: Number(res.headers.get('X-GPW-Vegetation-Faces') || 0),
     unresolvedVobs: Number(res.headers.get('X-GPW-Unresolved-Vobs') || 0),
     warning: res.headers.get('X-GPW-Warning') || '',
     bbox: res.headers.get('X-GPW-BBox') || '',
     source: res.headers.get('X-GPW-Source') || fallbackSource,
     objText,
+  }
+}
+
+function filenameFromDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(header)
+  if (star?.[1]) {
+    try {
+      return decodeURIComponent(star[1].trim())
+    } catch {
+      /* fall through */
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header)
+  return plain?.[1]?.trim() || fallback
+}
+
+export async function exportChunks(opts: {
+  objText: string
+  chunks: { ix: number; iz: number }[]
+  chunkCellSize: number
+  originX: number
+  originZ: number
+  scale: number
+  showTerrain: boolean
+  showProps: boolean
+  baseThickness?: number
+  format: 'stl' | '3mf'
+}): Promise<ChunkExportMeta> {
+  const body = new FormData()
+  body.append('file', new Blob([opts.objText], { type: 'model/obj' }), 'atlas.obj')
+  body.append('chunks', JSON.stringify(opts.chunks))
+  body.append('chunk_cell_size', String(opts.chunkCellSize))
+  body.append('origin_x', String(opts.originX))
+  body.append('origin_z', String(opts.originZ))
+  body.append('scale', String(opts.scale))
+  body.append('show_terrain', opts.showTerrain ? 'true' : 'false')
+  body.append('show_props', opts.showProps ? 'true' : 'false')
+  body.append('base_thickness', String(opts.baseThickness ?? 2))
+  body.append('format', opts.format)
+
+  const res = await fetch(`${apiBase()}/api/export/chunks`, {
+    method: 'POST',
+    body,
+  })
+  if (!res.ok) {
+    throw new Error(await readError(res))
+  }
+  const blob = await res.blob()
+  const fallbackName = `gpw-chunks.${opts.format}`
+  return {
+    format: res.headers.get('X-GPW-Format') || opts.format,
+    vertices: Number(res.headers.get('X-GPW-Vertices') || 0),
+    faces: Number(res.headers.get('X-GPW-Faces') || 0),
+    watertight: res.headers.get('X-GPW-Watertight') === '1',
+    manifold: res.headers.get('X-GPW-Manifold') === '1',
+    isVolume: res.headers.get('X-GPW-Is-Volume') === '1',
+    layers: res.headers.get('X-GPW-Export-Layers') || '',
+    chunkCount: Number(res.headers.get('X-GPW-Chunk-Count') || opts.chunks.length),
+    warning: res.headers.get('X-GPW-Warning') || '',
+    blob,
+    filename: filenameFromDisposition(res.headers.get('Content-Disposition'), fallbackName),
   }
 }
 

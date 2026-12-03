@@ -11,7 +11,7 @@ export function PeelPanel() {
     <section className="panel">
       <h3 className="panel-title">Peel Mode</h3>
       <p className="panel-hint">
-        Gebäude und Props vom Gelände abheben — erst als Geste, später als echter Mesh-Split.
+        ARCH, Vegetation und VOBs vom Terrain abheben (Vorschau; Export bleibt ungepeelt).
       </p>
       <div className="btn-row">
         <button
