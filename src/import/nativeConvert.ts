@@ -2,6 +2,10 @@ export type NativeConvertMeta = {
   format: string
   vertices: number
   faces: number
+  terrainFaces: number
+  propsFaces: number
+  unresolvedVobs: number
+  warning: string
   bbox: string
   source: string
   objText: string
@@ -46,6 +50,21 @@ async function readError(res: Response): Promise<string> {
   return `HTTP ${res.status}`
 }
 
+function metaFromResponse(res: Response, objText: string, fallbackSource: string): NativeConvertMeta {
+  return {
+    format: res.headers.get('X-GPW-Format') || 'obj',
+    vertices: Number(res.headers.get('X-GPW-Vertices') || 0),
+    faces: Number(res.headers.get('X-GPW-Faces') || 0),
+    terrainFaces: Number(res.headers.get('X-GPW-Terrain-Faces') || 0),
+    propsFaces: Number(res.headers.get('X-GPW-Props-Faces') || 0),
+    unresolvedVobs: Number(res.headers.get('X-GPW-Unresolved-Vobs') || 0),
+    warning: res.headers.get('X-GPW-Warning') || '',
+    bbox: res.headers.get('X-GPW-BBox') || '',
+    source: res.headers.get('X-GPW-Source') || fallbackSource,
+    objText,
+  }
+}
+
 export async function convertNativeFile(file: File): Promise<NativeConvertMeta> {
   const body = new FormData()
   body.append('file', file, file.name)
@@ -57,14 +76,7 @@ export async function convertNativeFile(file: File): Promise<NativeConvertMeta> 
     throw new Error(await readError(res))
   }
   const objText = await res.text()
-  return {
-    format: res.headers.get('X-GPW-Format') || 'obj',
-    vertices: Number(res.headers.get('X-GPW-Vertices') || 0),
-    faces: Number(res.headers.get('X-GPW-Faces') || 0),
-    bbox: res.headers.get('X-GPW-BBox') || '',
-    source: res.headers.get('X-GPW-Source') || file.name,
-    objText,
-  }
+  return metaFromResponse(res, objText, file.name)
 }
 
 export async function listVdf(file: File): Promise<VdfListResult> {
@@ -92,14 +104,7 @@ export async function convertVdfEntry(file: File, entry: string): Promise<Native
     throw new Error(await readError(res))
   }
   const objText = await res.text()
-  return {
-    format: res.headers.get('X-GPW-Format') || 'obj',
-    vertices: Number(res.headers.get('X-GPW-Vertices') || 0),
-    faces: Number(res.headers.get('X-GPW-Faces') || 0),
-    bbox: res.headers.get('X-GPW-BBox') || '',
-    source: res.headers.get('X-GPW-Source') || entry,
-    objText,
-  }
+  return metaFromResponse(res, objText, entry)
 }
 
 export function formatBBoxDe(bbox: string): string {

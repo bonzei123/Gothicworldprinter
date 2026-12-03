@@ -1,6 +1,14 @@
+import { Group, type Object3D } from 'three'
 import { useWorkshopStore } from '../store/workshopStore'
 import type { LayerTag, MeshFormat } from '../types'
-import { countTriangles, guessFormat, heuristicLayer, isNativeGothicFormat, isVdfFormat } from './heuristics'
+import {
+  countTriangles,
+  guessFormat,
+  heuristicLayer,
+  isNativeGothicFormat,
+  isVdfFormat,
+  layerFromObjectName,
+} from './heuristics'
 import { loadMeshFromUrl, type BrowserMeshFormat } from './loaders'
 import {
   convertNativeFile,
@@ -26,6 +34,12 @@ function preferVdfEntries<T extends { path: string; name: string; format: string
   return entries.slice(0, 8)
 }
 
+function ensureLayersVisible() {
+  const store = useWorkshopStore.getState()
+  store.setShowTerrain(true)
+  store.setShowProps(true)
+}
+
 function pushFailedImport(name: string, format: MeshFormat, sizeBytes: number, error: string) {
   const store = useWorkshopStore.getState()
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -42,6 +56,86 @@ function pushFailedImport(name: string, format: MeshFormat, sizeBytes: number, e
   store.setStatus(`Fehler: ${name} — ${error}`)
 }
 
+function splitTerrainProps(root: Object3D): { terrain: Group | null; props: Group | null } {
+  const terrain = new Group()
+  terrain.name = 'terrain-split'
+  const props = new Group()
+  props.name = 'props-split'
+  let hasTerrain = false
+  let hasProps = false
+
+  const children = [...root.children]
+  if (children.length === 0) {
+    // Single mesh root — treat whole object by name
+    const layer = layerFromObjectName(root.name)
+    if (layer === 'props') {
+      props.add(root.clone(true))
+      return { terrain: null, props }
+    }
+    terrain.add(root.clone(true))
+    return { terrain, props: null }
+  }
+
+  for (const child of children) {
+    const layer = layerFromObjectName(child.name)
+    if (layer === 'props') {
+      props.add(child.clone(true))
+      hasProps = true
+    } else if (layer === 'terrain') {
+      terrain.add(child.clone(true))
+      hasTerrain = true
+    } else {
+      // Unknown child names under a world OBJ → keep with terrain (level mesh)
+      terrain.add(child.clone(true))
+      hasTerrain = true
+    }
+  }
+
+  return {
+    terrain: hasTerrain ? terrain : null,
+    props: hasProps ? props : null,
+  }
+}
+
+async function registerLoadedObject(
+  displayName: string,
+  formatLabel: MeshFormat,
+  object: Object3D,
+  sizeBytes: number,
+  objectUrl: string,
+  layer: LayerTag,
+  extraStatus?: string,
+) {
+  const store = useWorkshopStore.getState()
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const tris = countTriangles(object)
+  store.addImportMeta({
+    id,
+    name: displayName,
+    format: formatLabel,
+    sizeBytes,
+    layer,
+    layerManual: false,
+    objectUrl,
+  })
+  if (tris <= 0) {
+    store.setImportObject(
+      id,
+      null,
+      0,
+      'OBJ geladen, aber ohne Dreiecke — Viewport bleibt leer.',
+    )
+    store.setStatus(`Fehler: ${displayName} — OBJ ohne Geometrie.`)
+    return false
+  }
+  store.setImportObject(id, object, tris)
+  store.setStatus(
+    extraStatus ??
+      `Bereit: ${displayName} → „${layerLabel(layer)}“ (${tris.toLocaleString('de-DE')} Δ).`,
+  )
+  return true
+}
+
 async function loadObjIntoAtlas(
   displayName: string,
   formatLabel: MeshFormat,
@@ -49,6 +143,7 @@ async function loadObjIntoAtlas(
   sizeBytes: number,
 ) {
   const store = useWorkshopStore.getState()
+  ensureLayersVisible()
 
   if (!meta.objText?.trim() || meta.faces <= 0 || meta.vertices <= 0) {
     pushFailedImport(
@@ -60,89 +155,171 @@ async function loadObjIntoAtlas(
     return
   }
 
-  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  const blob = new Blob([meta.objText], { type: 'model/obj' })
-  const objectUrl = URL.createObjectURL(blob)
-
-  store.addImportMeta({
-    id,
-    name: displayName,
-    format: formatLabel,
-    sizeBytes,
-    layer: 'unknown',
-    layerManual: false,
-    objectUrl,
-  })
+  const propsOnly =
+    meta.format === 'zen' && meta.terrainFaces <= 0 && meta.propsFaces > 0
+  const propsOnlyMsg =
+    meta.warning ||
+    'Nur Props/VOB-Meshes — Terrain/Weltmesh fehlt. Schicht-Toggle hilft nicht; bitte WORLD.ZEN mit kompiliertem Mesh laden.'
 
   const bboxHint = formatBBoxDe(meta.bbox)
   store.setStatus(
     bboxHint
-      ? `Konvertiert: ${displayName} — ${meta.vertices.toLocaleString('de-DE')} Vertices / ${meta.faces.toLocaleString('de-DE')} Faces (${bboxHint}). Lade Mesh…`
+      ? `Konvertiert: ${displayName} — ${meta.vertices.toLocaleString('de-DE')} Vertices / ${meta.faces.toLocaleString('de-DE')} Faces (Terrain ${meta.terrainFaces.toLocaleString('de-DE')} / Props ${meta.propsFaces.toLocaleString('de-DE')}, ${bboxHint}). Lade Mesh…`
       : `Konvertiert: ${displayName} — ${meta.vertices.toLocaleString('de-DE')} V / ${meta.faces.toLocaleString('de-DE')} Δ. Lade Mesh…`,
   )
+
+  const blob = new Blob([meta.objText], { type: 'model/obj' })
+  const objectUrl = URL.createObjectURL(blob)
 
   try {
     const object = await loadMeshFromUrl(objectUrl, 'obj')
     const tris = countTriangles(object)
     if (tris <= 0) {
-      store.setImportObject(
-        id,
-        null,
-        0,
+      pushFailedImport(
+        displayName,
+        formatLabel,
+        sizeBytes,
         'OBJ geladen, aber ohne Dreiecke — Viewport bleibt leer.',
       )
-      store.setStatus(`Fehler: ${displayName} — OBJ ohne Geometrie.`)
+      URL.revokeObjectURL(objectUrl)
       return
     }
-    const layer = heuristicLayer(displayName, object)
-    store.setImportObject(id, object, tris)
-    useWorkshopStore.setState((s) => ({
-      imports: s.imports.map((item) =>
-        item.id === id && !item.layerManual ? { ...item, layer } : item,
-      ),
-    }))
-    store.setStatus(
-      `Bereit: ${displayName} (${meta.format.toUpperCase()}→OBJ, ${tris.toLocaleString('de-DE')} Δ) → „${layerLabel(layer)}“. Welt wird eingepasst…`,
-    )
-    store.requestFit()
+
+    const preferTerrain = meta.format === 'zen' || meta.format === 'msh'
+    const split =
+      meta.format === 'zen' && (meta.terrainFaces > 0 || meta.propsFaces > 0)
+        ? splitTerrainProps(object)
+        : null
+
+    let loaded = false
+    if (split && split.terrain && split.props) {
+      // Two atlas entries so layer toggles actually separate Gelände / Gebäude.
+      URL.revokeObjectURL(objectUrl)
+      const tUrl = URL.createObjectURL(blob)
+      const pUrl = URL.createObjectURL(blob)
+      loaded =
+        (await registerLoadedObject(
+          `${displayName} · Terrain`,
+          formatLabel,
+          split.terrain,
+          sizeBytes,
+          tUrl,
+          'terrain',
+        )) || loaded
+      loaded =
+        (await registerLoadedObject(
+          `${displayName} · Props`,
+          formatLabel,
+          split.props,
+          sizeBytes,
+          pUrl,
+          'props',
+        )) || loaded
+    } else if (split?.terrain) {
+      loaded = await registerLoadedObject(
+        displayName,
+        formatLabel,
+        split.terrain,
+        sizeBytes,
+        objectUrl,
+        'terrain',
+      )
+    } else if (split?.props || propsOnly) {
+      // Surface as import error row + still show props geometry.
+      if (propsOnly) {
+        pushFailedImport(displayName, formatLabel, sizeBytes, propsOnlyMsg)
+      }
+      loaded = await registerLoadedObject(
+        `${displayName} · Props`,
+        formatLabel,
+        split?.props ?? object,
+        sizeBytes,
+        objectUrl,
+        'props',
+        propsOnly
+          ? `Warnung: ${displayName} — nur Props, kein Terrain/Weltmesh.`
+          : undefined,
+      )
+    } else {
+      const layer = heuristicLayer(displayName, object, {
+        sourceFormat: meta.format,
+        preferTerrain,
+      })
+      loaded = await registerLoadedObject(
+        displayName,
+        formatLabel,
+        object,
+        sizeBytes,
+        objectUrl,
+        layer,
+      )
+    }
+
+    if (meta.warning && !propsOnly) {
+      store.setStatus(
+        `${useWorkshopStore.getState().status} Hinweis: ${meta.warning}`,
+      )
+    }
+    if (loaded) store.requestFit()
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unbekannter Ladefehler'
-    store.setImportObject(id, null, null, msg)
-    store.setStatus(`Fehlschlag bei ${displayName}: ${msg}`)
+    pushFailedImport(displayName, formatLabel, sizeBytes, msg)
+    URL.revokeObjectURL(objectUrl)
   }
 }
 
 async function ingestDirectMesh(file: File, format: BrowserMeshFormat) {
   const store = useWorkshopStore.getState()
-  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  ensureLayersVisible()
   const objectUrl = URL.createObjectURL(file)
-  store.addImportMeta({
-    id,
-    name: file.name,
-    format,
-    sizeBytes: file.size,
-    layer: 'unknown',
-    layerManual: false,
-    objectUrl,
-  })
   store.bumpLoading(1)
   store.setStatus(`Lade ${file.name} in den Atlas…`)
   try {
     const object = await loadMeshFromUrl(objectUrl, format)
+    const split = format === 'obj' ? splitTerrainProps(object) : null
+    if (split?.terrain && split.props) {
+      URL.revokeObjectURL(objectUrl)
+      const tUrl = URL.createObjectURL(file)
+      const pUrl = URL.createObjectURL(file)
+      await registerLoadedObject(
+        `${file.name} · Terrain`,
+        format,
+        split.terrain,
+        file.size,
+        tUrl,
+        'terrain',
+      )
+      await registerLoadedObject(
+        `${file.name} · Props`,
+        format,
+        split.props,
+        file.size,
+        pUrl,
+        'props',
+      )
+      store.requestFit()
+      return
+    }
+
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const layer = heuristicLayer(file.name, object)
     const tris = countTriangles(object)
+    store.addImportMeta({
+      id,
+      name: file.name,
+      format,
+      sizeBytes: file.size,
+      layer,
+      layerManual: false,
+      objectUrl,
+    })
     store.setImportObject(id, object, tris)
-    useWorkshopStore.setState((s) => ({
-      imports: s.imports.map((item) =>
-        item.id === id && !item.layerManual ? { ...item, layer } : item,
-      ),
-    }))
     store.setStatus(`Eingetragen: ${file.name} → Schicht „${layerLabel(layer)}“.`)
     store.requestFit()
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unbekannter Ladefehler'
-    store.setImportObject(id, null, null, msg)
-    store.setStatus(`Fehlschlag bei ${file.name}: ${msg}`)
+    pushFailedImport(file.name, format, file.size, msg)
+    URL.revokeObjectURL(objectUrl)
   } finally {
     store.bumpLoading(-1)
   }
@@ -156,7 +333,7 @@ async function ingestNativeGothic(file: File, format: MeshFormat) {
   )
   try {
     const meta = await convertNativeFile(file)
-    await loadObjIntoAtlas(`${file.name} → OBJ`, 'obj', meta, file.size)
+    await loadObjIntoAtlas(`${file.name} → OBJ`, format === 'mrm' ? 'obj' : 'obj', meta, file.size)
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Konverterfehler'
     pushFailedImport(file.name, format, file.size, `Native Konvertierung fehlgeschlagen: ${msg}`)
@@ -210,6 +387,7 @@ async function ingestVdf(file: File) {
 /** Shared ingest for file picker + drag-drop */
 export async function ingestFiles(fileList: FileList | File[]) {
   const store = useWorkshopStore.getState()
+  ensureLayersVisible()
   for (const file of Array.from(fileList)) {
     if (isVdfFormat(file.name)) {
       await ingestVdf(file)

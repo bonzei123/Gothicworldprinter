@@ -13,7 +13,7 @@ export function LayersPanel() {
     <section className="panel">
       <h3 className="panel-title">Schichten</h3>
       <p className="panel-hint">
-        Heuristik trennt Terrain und Props — im Import manuell nachschärfen.
+        Terrain und Props standardmäßig ein. ZEN: Gelände = World.mesh, Gebäude = VOB_*.
       </p>
       <div className="toggle-row">
         <span>Terrain / Gelände</span>

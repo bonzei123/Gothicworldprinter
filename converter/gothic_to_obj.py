@@ -1,15 +1,72 @@
-"""Convert Gothic ZenGin mesh formats (ZEN / MSH / MRM) to Wavefront OBJ."""
+"""Convert Gothic ZenGin mesh formats (ZEN / MSH / MRM) to Wavefront OBJ.
+
+Outdoor WORLD.ZEN geometry lives in World.mesh (compiled with BSP leaf polys).
+ZenKit already leaf-filters that mesh on load — do **not** drop `is_lod` faces
+afterwards or terrain vanishes and only a few building shells remain.
+
+VOBs are separate instances; their visuals resolve from a mounted VFS (Meshes.vdf)
+when available and are emitted as props groups alongside the terrain object.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-from zenkit import Mesh, MultiResolutionMesh, Vfs, VfsOverwriteBehavior, World
-
+from zenkit import (
+    Mesh,
+    MultiResolutionMesh,
+    Vfs,
+    VfsOverwriteBehavior,
+    VisualType,
+    VobType,
+    World,
+)
+from zenkit.vob import VirtualObject
 
 NATIVE_MESH_SUFFIXES = {".zen", ".msh", ".mrm"}
+
+# Visuals we can turn into printable triangles when the file is in the VFS.
+_RESOLVABLE_VISUALS = {
+    VisualType.MESH,
+    VisualType.MULTI_RESOLUTION_MESH,
+    VisualType.MORPH_MESH,
+}
+
+# Skip LevelCompo (world mesh carrier) and non-geometry VOB types.
+_SKIP_VOB_TYPES = {
+    VobType.zCVobLevelCompo,
+    VobType.zCVobLight,
+    VobType.zCVobSound,
+    VobType.zCVobSoundDaytime,
+    VobType.zCVobSpot,
+    VobType.zCVobStartpoint,
+    VobType.zCZoneZFog,
+    VobType.zCZoneZFogDefault,
+    VobType.zCZoneVobFarPlane,
+    VobType.zCZoneVobFarPlaneDefault,
+    VobType.oCZoneMusic,
+    VobType.oCZoneMusicDefault,
+    VobType.zCTrigger,
+    VobType.zCTriggerList,
+    VobType.zCTriggerUntouch,
+    VobType.zCTriggerWorldStart,
+    VobType.oCTriggerScript,
+    VobType.oCTriggerChangeLevel,
+    VobType.oCCSTrigger,
+    VobType.zCMessageFilter,
+    VobType.zCCodeMaster,
+    VobType.zCMoverController,
+    VobType.zCPFXController,
+    VobType.zCCSCamera,
+    VobType.zCCamTrj_KeyFrame,
+    VobType.zCEarthquake,
+    VobType.zCVobScreenFX,
+    VobType.zCVobLensFlare,
+    VobType.ignored,
+    VobType.unknown,
+}
 
 
 @dataclass
@@ -20,20 +77,32 @@ class ConvertResult:
     face_count: int
     bbox_min: tuple[float, float, float]
     bbox_max: tuple[float, float, float]
+    terrain_faces: int = 0
+    props_faces: int = 0
+    unresolved_vobs: int = 0
+    warning: str = ""
+    notes: list[str] = field(default_factory=list)
 
 
 def _vec3(p) -> tuple[float, float, float]:
     return (float(p.x), float(p.y), float(p.z))
 
 
-def _bbox_from_positions(positions: Iterable) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    pts = list(positions)
-    if not pts:
+def _bbox_from_xyz(points: list[tuple[float, float, float]]) -> tuple[
+    tuple[float, float, float], tuple[float, float, float]
+]:
+    if not points:
         return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
-    xs = [float(p.x) for p in pts]
-    ys = [float(p.y) for p in pts]
-    zs = [float(p.z) for p in pts]
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    zs = [p[2] for p in points]
     return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
+
+
+def _bbox_from_positions(positions: Iterable) -> tuple[
+    tuple[float, float, float], tuple[float, float, float]
+]:
+    return _bbox_from_xyz([_vec3(p) for p in positions])
 
 
 def _safe_group_name(name: str) -> str:
@@ -41,30 +110,59 @@ def _safe_group_name(name: str) -> str:
     return cleaned or "mesh"
 
 
-def _emit_mesh_faces(mesh: Mesh, *, skip_lod: bool) -> tuple[list[str], int]:
+def _poly_skip_helpers(poly) -> bool:
+    """Match ZenKit Mesh::triangulate helper exclusions."""
+    return bool(poly.is_portal or poly.is_ghost_occluder or poly.is_outdoor)
+
+
+def _emit_mesh_faces(
+    mesh: Mesh,
+    *,
+    skip_lod: bool,
+    index_offset: int = 0,
+    allowed_indices: set[int] | None = None,
+) -> tuple[list[str], int]:
     """Triangulate mesh polygons into OBJ face lines. Returns (lines, face_count)."""
     lines: list[str] = []
     face_count = 0
-    for poly in mesh.polygons:
-        # Skip non-geometry helpers that bloat outdoor worlds
-        if poly.is_portal or poly.is_ghost_occluder:
+    for pi, poly in enumerate(mesh.polygons):
+        if allowed_indices is not None and pi not in allowed_indices:
+            continue
+        if _poly_skip_helpers(poly):
             continue
         if skip_lod and poly.is_lod:
             continue
         idx = poly.position_indices
         if len(idx) < 3:
             continue
-        # Fan triangulation for n-gons (1-based OBJ indices)
-        a = idx[0] + 1
+        a = idx[0] + 1 + index_offset
         for i in range(1, len(idx) - 1):
-            b = idx[i] + 1
-            c = idx[i + 1] + 1
+            b = idx[i] + 1 + index_offset
+            c = idx[i + 1] + 1 + index_offset
             lines.append(f"f {a} {b} {c}")
             face_count += 1
     return lines, face_count
 
 
-def mesh_to_obj(mesh: Mesh, *, object_name: str = "LEVEL") -> ConvertResult:
+def _leaf_index_set(world: World) -> set[int] | None:
+    """Unique BSP leaf polygon indices; None if tree has none (use all)."""
+    try:
+        leaves = world.bsp_tree.leaf_polygon_indices
+    except Exception:  # noqa: BLE001 — some archives lack a usable tree
+        return None
+    if not leaves:
+        return None
+    return {int(i) for i in leaves}
+
+
+def mesh_to_obj(
+    mesh: Mesh,
+    *,
+    object_name: str = "LEVEL",
+    skip_lod: bool = True,
+    allowed_indices: set[int] | None = None,
+    already_leaf_filtered: bool = False,
+) -> ConvertResult:
     """Export a ZenGin world/compiled Mesh (.MSH / world.mesh) to OBJ."""
     header: list[str] = [
         "# Gothic Print Worlds — ZenKit Mesh → OBJ",
@@ -75,11 +173,20 @@ def mesh_to_obj(mesh: Mesh, *, object_name: str = "LEVEL") -> ConvertResult:
     for p in positions:
         header.append(f"v {p.x:.6f} {p.y:.6f} {p.z:.6f}")
 
-    face_lines, face_count = _emit_mesh_faces(mesh, skip_lod=True)
-    # Some outdoor LODs mark almost every poly as LOD — fall back so WORLD.ZEN
-    # still yields printable geometry instead of an empty OBJ.
-    if face_count == 0 and len(positions) > 0:
-        face_lines, face_count = _emit_mesh_faces(mesh, skip_lod=False)
+    # World.load already keeps BSP leaf polys — skipping is_lod there deletes terrain.
+    use_skip_lod = skip_lod and not already_leaf_filtered
+    face_lines, face_count = _emit_mesh_faces(
+        mesh,
+        skip_lod=use_skip_lod,
+        allowed_indices=allowed_indices,
+    )
+    # Standalone MSH: if LOD filter wiped everything, retry with helpers only.
+    if face_count == 0 and len(positions) > 0 and use_skip_lod:
+        face_lines, face_count = _emit_mesh_faces(
+            mesh,
+            skip_lod=False,
+            allowed_indices=allowed_indices,
+        )
 
     if face_count == 0:
         raise ValueError(
@@ -94,6 +201,8 @@ def mesh_to_obj(mesh: Mesh, *, object_name: str = "LEVEL") -> ConvertResult:
         face_count=face_count,
         bbox_min=bbox_min,
         bbox_max=bbox_max,
+        terrain_faces=face_count,
+        props_faces=0,
     )
 
 
@@ -132,10 +241,316 @@ def mrm_to_obj(mrm: MultiResolutionMesh, *, object_name: str = "MRM") -> Convert
         face_count=face_count,
         bbox_min=bbox_min,
         bbox_max=bbox_max,
+        terrain_faces=0,
+        props_faces=face_count,
     )
 
 
-def convert_bytes(data: bytes, filename: str) -> ConvertResult:
+def _transform_point(
+    x: float, y: float, z: float, rotation, translation
+) -> tuple[float, float, float]:
+    """Apply VOB rotation (column-major 3×3) + translation."""
+    cols = rotation.columns
+    rx = cols[0].x * x + cols[1].x * y + cols[2].x * z + float(translation.x)
+    ry = cols[0].y * x + cols[1].y * y + cols[2].y * z + float(translation.y)
+    rz = cols[0].z * x + cols[1].z * y + cols[2].z * z + float(translation.z)
+    return (rx, ry, rz)
+
+
+def _vfs_find_bytes(vfs: Vfs | None, visual_name: str) -> tuple[bytes, str] | None:
+    if vfs is None or not visual_name:
+        return None
+    stem = Path(visual_name).stem
+    candidates = [
+        visual_name,
+        stem,
+        f"{stem}.MRM",
+        f"{stem}.mrm",
+        f"{stem}.MSH",
+        f"{stem}.msh",
+        f"{stem}.MMB",
+        f"{stem}.mmb",
+        f"{stem}.MDL",
+        f"{stem}.mdl",
+        f"{stem}.MDM",
+        f"{stem}.mdm",
+    ]
+    seen: set[str] = set()
+    for name in candidates:
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        node = vfs.find(name)
+        if node is not None and node.is_file():
+            return bytes(node.data), name
+    return None
+
+
+def _append_mrm_transformed(
+    lines: list[str],
+    mrm: MultiResolutionMesh,
+    *,
+    object_name: str,
+    index_offset: int,
+    rotation,
+    translation,
+) -> tuple[int, int, list[tuple[float, float, float]]]:
+    lines.append(f"o {_safe_group_name(object_name)}")
+    points: list[tuple[float, float, float]] = []
+    for p in mrm.positions:
+        xyz = _transform_point(float(p.x), float(p.y), float(p.z), rotation, translation)
+        points.append(xyz)
+        lines.append(f"v {xyz[0]:.6f} {xyz[1]:.6f} {xyz[2]:.6f}")
+
+    faces = 0
+    for si, sm in enumerate(mrm.submeshes):
+        mat_name = getattr(getattr(sm, "material", None), "name", None) or f"sub_{si}"
+        lines.append(f"g {_safe_group_name(mat_name)}")
+        wedges = sm.wedges
+        for tri in sm.triangles:
+            w0, w1, w2 = tri.wedges
+            i0 = wedges[w0].index + 1 + index_offset
+            i1 = wedges[w1].index + 1 + index_offset
+            i2 = wedges[w2].index + 1 + index_offset
+            lines.append(f"f {i0} {i1} {i2}")
+            faces += 1
+    return index_offset + len(points), faces, points
+
+
+def _append_mesh_transformed(
+    lines: list[str],
+    mesh: Mesh,
+    *,
+    object_name: str,
+    index_offset: int,
+    rotation,
+    translation,
+) -> tuple[int, int, list[tuple[float, float, float]]]:
+    lines.append(f"o {_safe_group_name(object_name)}")
+    points: list[tuple[float, float, float]] = []
+    local = list(mesh.positions)
+    for p in local:
+        xyz = _transform_point(float(p.x), float(p.y), float(p.z), rotation, translation)
+        points.append(xyz)
+        lines.append(f"v {xyz[0]:.6f} {xyz[1]:.6f} {xyz[2]:.6f}")
+
+    face_lines, faces = _emit_mesh_faces(mesh, skip_lod=False, index_offset=index_offset)
+    lines.extend(face_lines)
+    return index_offset + len(points), faces, points
+
+
+def _iter_vobs(roots: list[VirtualObject]) -> Iterable[VirtualObject]:
+    stack = list(roots)
+    while stack:
+        vob = stack.pop()
+        yield vob
+        try:
+            children = vob.children
+        except Exception:  # noqa: BLE001
+            children = []
+        for child in reversed(list(children or [])):
+            stack.append(child)
+
+
+def _export_vob_visuals(
+    lines: list[str],
+    roots: list[VirtualObject],
+    *,
+    vfs: Vfs | None,
+    index_offset: int,
+) -> tuple[int, int, int, list[tuple[float, float, float]]]:
+    """Append resolvable VOB meshes. Returns (offset, faces, unresolved, points)."""
+    faces_total = 0
+    unresolved = 0
+    all_points: list[tuple[float, float, float]] = []
+    offset = index_offset
+    mesh_cache: dict[str, tuple[str, object]] = {}
+
+    for vob in _iter_vobs(roots):
+        try:
+            vtype = vob.type
+        except Exception:  # noqa: BLE001
+            continue
+        if vtype in _SKIP_VOB_TYPES:
+            continue
+
+        visual = None
+        try:
+            visual = vob.visual
+        except Exception:  # noqa: BLE001
+            visual = None
+        if visual is None:
+            continue
+        try:
+            vis_type = visual.type
+            vis_name = visual.name or ""
+        except Exception:  # noqa: BLE001
+            continue
+        if vis_type not in _RESOLVABLE_VISUALS or not vis_name:
+            continue
+        if not getattr(vob, "show_visual", True):
+            continue
+
+        found = _vfs_find_bytes(vfs, vis_name)
+        if found is None:
+            unresolved += 1
+            continue
+
+        payload, resolved_name = found
+        cache_key = resolved_name.lower()
+        if cache_key not in mesh_cache:
+            lower = resolved_name.lower()
+            try:
+                if lower.endswith(".mrm"):
+                    mesh_cache[cache_key] = ("mrm", MultiResolutionMesh.load(payload))
+                elif lower.endswith(".msh"):
+                    mesh_cache[cache_key] = ("msh", Mesh.load(payload))
+                else:
+                    # Try MRM first (most static props), then Mesh.
+                    try:
+                        mesh_cache[cache_key] = ("mrm", MultiResolutionMesh.load(payload))
+                    except Exception:  # noqa: BLE001
+                        mesh_cache[cache_key] = ("msh", Mesh.load(payload))
+            except Exception:  # noqa: BLE001
+                unresolved += 1
+                continue
+
+        kind, geom = mesh_cache[cache_key]
+        vob_name = getattr(vob, "name", None) or Path(vis_name).stem or "vob"
+        obj_name = f"VOB_{_safe_group_name(vob_name)}"
+        try:
+            rotation = vob.rotation
+            translation = vob.position
+        except Exception:  # noqa: BLE001
+            unresolved += 1
+            continue
+
+        if kind == "mrm":
+            offset, faces, pts = _append_mrm_transformed(
+                lines,
+                geom,  # type: ignore[arg-type]
+                object_name=obj_name,
+                index_offset=offset,
+                rotation=rotation,
+                translation=translation,
+            )
+        else:
+            offset, faces, pts = _append_mesh_transformed(
+                lines,
+                geom,  # type: ignore[arg-type]
+                object_name=obj_name,
+                index_offset=offset,
+                rotation=rotation,
+                translation=translation,
+            )
+        faces_total += faces
+        all_points.extend(pts)
+
+    return offset, faces_total, unresolved, all_points
+
+
+def world_to_obj(
+    world: World,
+    *,
+    object_name: str = "LEVEL",
+    vfs: Vfs | None = None,
+) -> ConvertResult:
+    """Export World.mesh (terrain/level) + resolvable VOB visuals to one OBJ."""
+    mesh = world.mesh
+    if mesh is None or len(mesh.positions) == 0:
+        raise ValueError(
+            "ZEN geladen, aber ohne Weltmesh — keine Geometrie zum Drucken. "
+            "Tipp: WORLD.ZEN / NEWWORLD.ZEN aus Worlds.vdf (kompiliertes Mesh), "
+            "nicht nur VOB-Instanzen."
+        )
+
+    lines: list[str] = [
+        "# Gothic Print Worlds — ZenKit World (mesh + VOBs) → OBJ",
+        "# Terrain object: *_TERRAIN — Props: VOB_*",
+    ]
+
+    # World.load leaf-filters via BSP. If the poly list still looks unfiltered
+    # (leaf count << poly count), restrict to leaf indices ourselves. Never skip
+    # is_lod here — that deletes outdoor terrain and leaves sparse building shells.
+    leaf_set = _leaf_index_set(world)
+    poly_count = len(mesh.polygons)
+    allowed: set[int] | None = None
+    if leaf_set is not None and poly_count > 0 and len(leaf_set) < poly_count * 0.98:
+        allowed = leaf_set
+
+    terrain_name = f"{_safe_group_name(object_name)}_TERRAIN"
+    lines.append(f"o {terrain_name}")
+    terrain_pts: list[tuple[float, float, float]] = []
+    for p in mesh.positions:
+        xyz = _vec3(p)
+        terrain_pts.append(xyz)
+        lines.append(f"v {xyz[0]:.6f} {xyz[1]:.6f} {xyz[2]:.6f}")
+
+    face_lines, terrain_faces = _emit_mesh_faces(
+        mesh, skip_lod=False, allowed_indices=allowed
+    )
+    if terrain_faces == 0 and poly_count > 0:
+        # Leaf allow-list empty/mismatched — keep helper-filtered full mesh.
+        face_lines, terrain_faces = _emit_mesh_faces(mesh, skip_lod=False)
+    lines.extend(face_lines)
+    offset = len(terrain_pts)
+
+    offset, props_faces, unresolved, vob_pts = _export_vob_visuals(
+        lines,
+        list(world.root_objects or []),
+        vfs=vfs,
+        index_offset=offset,
+    )
+    all_points = terrain_pts + vob_pts
+
+    if terrain_faces == 0 and props_faces == 0:
+        raise ValueError(
+            "ZEN ohne druckbare Terrain- oder Prop-Geometrie "
+            "(Weltmesh leer und keine auflösbaren VOB-Meshes)."
+        )
+
+    warning = ""
+    notes: list[str] = []
+    if terrain_faces == 0 and props_faces > 0:
+        warning = (
+            "Nur Props/VOB-Meshes exportiert — Weltmesh (Terrain) fehlt. "
+            "Schichten-Toggle kann das Gelände nicht herbeizaubern. "
+            "Bitte WORLD.ZEN mit kompiliertem Mesh nutzen; VOB-only ZEN reicht nicht."
+        )
+        notes.append(warning)
+    elif unresolved > 0:
+        notes.append(
+            f"{unresolved} VOB-Visuals ohne Mesh in der VFS "
+            "(Meshes.vdf / _work/data mitgeben für Gebäude-Props)."
+        )
+    if props_faces == 0 and unresolved > 0:
+        notes.append(
+            "Terrain aus World.mesh exportiert; Props fehlen ohne Mesh-Archiv."
+        )
+
+    bbox_min, bbox_max = _bbox_from_xyz(all_points)
+    return ConvertResult(
+        obj_text="\n".join(lines) + "\n",
+        source_format="zen",
+        vertex_count=len(all_points),
+        face_count=terrain_faces + props_faces,
+        bbox_min=bbox_min,
+        bbox_max=bbox_max,
+        terrain_faces=terrain_faces,
+        props_faces=props_faces,
+        unresolved_vobs=unresolved,
+        warning=warning,
+        notes=notes,
+    )
+
+
+def convert_bytes(
+    data: bytes,
+    filename: str,
+    *,
+    vfs: Vfs | None = None,
+) -> ConvertResult:
     """Detect format from filename and convert bytes to OBJ."""
     lower = filename.lower()
     stem = Path(filename).stem
@@ -146,18 +561,13 @@ def convert_bytes(data: bytes, filename: str) -> ConvertResult:
 
     if lower.endswith(".msh"):
         mesh = Mesh.load(data)
-        result = mesh_to_obj(mesh, object_name=stem)
+        result = mesh_to_obj(mesh, object_name=stem, skip_lod=True)
         result.source_format = "msh"
         return result
 
     if lower.endswith(".zen"):
         world = World.load(data)
-        mesh = world.mesh
-        if mesh is None or len(mesh.positions) == 0:
-            raise ValueError(
-                "ZEN geladen, aber ohne Weltmesh — keine Geometrie zum Drucken."
-            )
-        result = mesh_to_obj(mesh, object_name=stem or "LEVEL")
+        result = world_to_obj(world, object_name=stem or "LEVEL", vfs=vfs)
         result.source_format = "zen"
         return result
 
@@ -169,13 +579,17 @@ def convert_path(path: str | Path) -> ConvertResult:
     return convert_bytes(path.read_bytes(), path.name)
 
 
-def list_vdf_entries(data: bytes) -> list[dict]:
-    """List files inside a VDF; mark mesh-like entries."""
+def _mount_vdf(data: bytes) -> Vfs:
     tmp = Path("/tmp/gpw-upload.vdf")
     tmp.write_bytes(data)
     vfs = Vfs()
     vfs.mount_disk(str(tmp), clobber=VfsOverwriteBehavior.OLDER)
+    return vfs
 
+
+def list_vdf_entries(data: bytes) -> list[dict]:
+    """List files inside a VDF; mark mesh-like entries."""
+    vfs = _mount_vdf(data)
     entries: list[dict] = []
 
     def walk(node, prefix: str = "") -> None:
@@ -219,12 +633,7 @@ def list_vdf_entries(data: bytes) -> list[dict]:
 
 
 def extract_vdf_entry(data: bytes, entry_path: str) -> bytes:
-    tmp = Path("/tmp/gpw-upload.vdf")
-    tmp.write_bytes(data)
-    vfs = Vfs()
-    vfs.mount_disk(str(tmp), clobber=VfsOverwriteBehavior.OLDER)
-
-    # Try full path, then basename
+    vfs = _mount_vdf(data)
     node = vfs.find(entry_path) or vfs.find(Path(entry_path).name)
     if node is None or not node.is_file():
         raise FileNotFoundError(f"Eintrag nicht gefunden in VDF: {entry_path}")
@@ -232,5 +641,10 @@ def extract_vdf_entry(data: bytes, entry_path: str) -> bytes:
 
 
 def convert_vdf_entry(data: bytes, entry_path: str) -> ConvertResult:
-    payload = extract_vdf_entry(data, entry_path)
-    return convert_bytes(payload, Path(entry_path).name)
+    vfs = _mount_vdf(data)
+    node = vfs.find(entry_path) or vfs.find(Path(entry_path).name)
+    if node is None or not node.is_file():
+        raise FileNotFoundError(f"Eintrag nicht gefunden in VDF: {entry_path}")
+    payload = bytes(node.data)
+    # Same VFS may hold MRM/MSH for VOB visuals (rare in Worlds.vdf, common if merged).
+    return convert_bytes(payload, Path(entry_path).name, vfs=vfs)

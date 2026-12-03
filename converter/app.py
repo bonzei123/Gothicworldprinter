@@ -26,6 +26,10 @@ app.add_middleware(
         "X-GPW-Format",
         "X-GPW-Vertices",
         "X-GPW-Faces",
+        "X-GPW-Terrain-Faces",
+        "X-GPW-Props-Faces",
+        "X-GPW-Unresolved-Vobs",
+        "X-GPW-Warning",
         "X-GPW-BBox",
         "X-GPW-Source",
         "Content-Disposition",
@@ -44,10 +48,22 @@ def _obj_response(result, source_name: str) -> Response:
         "X-GPW-Format": result.source_format,
         "X-GPW-Vertices": str(result.vertex_count),
         "X-GPW-Faces": str(result.face_count),
+        "X-GPW-Terrain-Faces": str(getattr(result, "terrain_faces", 0)),
+        "X-GPW-Props-Faces": str(getattr(result, "props_faces", 0)),
+        "X-GPW-Unresolved-Vobs": str(getattr(result, "unresolved_vobs", 0)),
         "X-GPW-BBox": bbox,
         "X-GPW-Source": source_name,
         "Content-Disposition": f'attachment; filename="{source_name.rsplit(".", 1)[0]}.obj"',
     }
+    warning = getattr(result, "warning", "") or ""
+    if warning:
+        # Keep header Latin-1 safe for Starlette; full text also in JSON-ish trailer note.
+        headers["X-GPW-Warning"] = warning.encode("ascii", "replace").decode("ascii")
+    notes = getattr(result, "notes", None) or []
+    if notes and not warning:
+        headers["X-GPW-Warning"] = "; ".join(notes)[:500].encode("ascii", "replace").decode(
+            "ascii"
+        )
     return PlainTextResponse(
         content=result.obj_text,
         media_type="model/obj",

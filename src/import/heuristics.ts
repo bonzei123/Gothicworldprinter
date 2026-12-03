@@ -13,6 +13,7 @@ const TERRAIN_KEYS = [
   'newworld',
   'oldworld',
   'world',
+  '_terrain',
 ]
 
 const PROP_KEYS = [
@@ -55,10 +56,39 @@ export function isVdfFormat(name: string): boolean {
   return name.toLowerCase().endsWith('.vdf')
 }
 
-export function heuristicLayer(fileName: string, object: Object3D | null): LayerTag {
+/** OBJ object name → layer (converter emits *_TERRAIN and VOB_*). */
+export function layerFromObjectName(name: string): LayerTag | null {
+  const n = name.toLowerCase()
+  if (!n || n === 'obj-root' || n === 'gltf-root' || n === 'stl-root') return null
+  if (n.includes('terrain') || n.endsWith('_terrain') || /(^|_)level($|_)/.test(n)) {
+    return 'terrain'
+  }
+  if (n.startsWith('vob') || n.includes('vob_') || PROP_KEYS.some((k) => n.includes(k))) {
+    return 'props'
+  }
+  return null
+}
+
+/**
+ * Tag an import for the atlas layer toggles.
+ * Native ZEN/MSH world dumps default to terrain — never let the aspect heuristic
+ * reclassify a whole outdoor mesh as props (that hides terrain when Props is off).
+ */
+export function heuristicLayer(
+  fileName: string,
+  object: Object3D | null,
+  opts?: { sourceFormat?: string; preferTerrain?: boolean },
+): LayerTag {
   const n = fileName.toLowerCase()
   if (TERRAIN_KEYS.some((k) => n.includes(k))) return 'terrain'
+  if (n.includes('.zen') || opts?.sourceFormat === 'zen' || opts?.preferTerrain) {
+    return 'terrain'
+  }
+  if (opts?.sourceFormat === 'msh' && !PROP_KEYS.some((k) => n.includes(k))) {
+    return 'terrain'
+  }
   if (PROP_KEYS.some((k) => n.includes(k))) return 'props'
+  if (opts?.sourceFormat === 'mrm') return 'props'
 
   if (!object) return 'unknown'
 
@@ -67,11 +97,12 @@ export function heuristicLayer(fileName: string, object: Object3D | null): Layer
 
   const size = new Vector3()
   box.getSize(size)
-  const aspect = size.y / Math.max(size.x, size.z, 0.0001)
+  const footprint = Math.max(size.x, size.z)
+  const aspect = size.y / Math.max(footprint, 0.0001)
 
-  // Flat & wide → terrain; taller relative to footprint → props
-  if (aspect < 0.22 && Math.max(size.x, size.z) > size.y * 3) return 'terrain'
-  if (aspect > 0.55) return 'props'
+  // Wide Gothic-scale slabs → terrain. Only tag props when clearly tall *and* not huge.
+  if (footprint > 500 || (aspect < 0.35 && footprint > size.y * 2.5)) return 'terrain'
+  if (aspect > 0.85 && footprint < 200) return 'props'
   return 'unknown'
 }
 
